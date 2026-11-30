@@ -217,21 +217,28 @@ private final class PrivacyTimings: @unchecked Sendable {
         deadline: .now.advanced(by: .seconds(10)))
     #expect(result.status == 0 && result.output.count == 120000 && result.error.count == 100000)
 }
+// 子は無限ループにせずsleepにする。テストのプロセスが落ちて取り残されても、CPUを使わずに30秒で消える。
+// execで子をsleepそのものにし、孫を残さない。無視したSIGTERMはexec後も引き継ぐ。
+// 止められなくてもsleepが終われば戻るので、戻るまでの時間も確かめる。
 @Test func privacyProcessTimeoutStopsSIGTERMIgnoringProcess() async throws {
+    let start = ContinuousClock.now
     do {
         _ = try await PrivacyProcess.run(executable: URL(fileURLWithPath: "/bin/sh"),
-            arguments: ["-c", "trap '' TERM; while :; do :; done"], deadline: .now.advanced(by: .milliseconds(150)))
+            arguments: ["-c", "trap '' TERM; exec sleep 30"], deadline: .now.advanced(by: .milliseconds(150)))
         Issue.record("時間切れにならなかった")
     } catch let error as PrivacyDetectionError { #expect(error == .timedOut) }
+    #expect(start.duration(to: .now) < .seconds(5))
 }
 @Test func privacyProcessCancellationStopsOnlyItsProcess() async throws {
+    let start = ContinuousClock.now
     let task = Task {
         try await PrivacyProcess.run(executable: URL(fileURLWithPath: "/bin/sh"),
-            arguments: ["-c", "while :; do :; done"], deadline: .now.advanced(by: .seconds(10)))
+            arguments: ["-c", "exec sleep 30"], deadline: .now.advanced(by: .seconds(10)))
     }
     try await Task.sleep(for: .milliseconds(100)); task.cancel()
     do { _ = try await task.value; Issue.record("キャンセルされなかった") }
     catch is CancellationError { }
+    #expect(start.duration(to: .now) < .seconds(5))
 }
 
 @Test(arguments: ["low", "medium", "high"])
