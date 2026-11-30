@@ -2306,3 +2306,86 @@ private final class AnnotationRunningApplication: NSRunningApplication, @uncheck
     #expect(try #require(toolCursor(.freehand, ink: .indigo)) === first)
     #expect(try #require(toolCursor(.freehand, ink: .green)) !== first)
 }
+
+private func isInk(_ pixel: [Int]) -> Bool {
+    abs(pixel[0] - 229) <= 1 && abs(pixel[1] - 53) <= 1 && abs(pixel[2] - 42) <= 1
+}
+@MainActor @Test func annotationBentLinesDrawAlongTheHandleNotTheStraightLine() throws {
+    let white = [255, 255, 255, 255]
+    let start = CGPoint(x: 20, y: 80), end = CGPoint(x: 140, y: 80), bend = CGPoint(x: 80, y: 30)
+    // 曲線は中点のハンドルを通り、元の直線の上には描かない。
+    let curve = Annotation(tool: .line, start: start, end: end, bend: bend)
+    let curved = try AnnotationRenderer.compose(annotationFixture(), document: AnnotationDocument(annotations: [curve]))
+    #expect(isInk(try pixel(curved, x: 80, y: 30)))
+    #expect(try pixel(curved, x: 80, y: 80) == white)
+    // 矢印の曲線も、矢じりの手前で形を変えずにハンドルを通る。
+    let curvedArrow = Annotation(tool: .arrow, start: start, end: end, size: .largest, bend: bend)
+    let headed = try AnnotationRenderer.compose(annotationFixture(), document: AnnotationDocument(annotations: [curvedArrow]))
+    #expect(isInk(try pixel(headed, x: 80, y: 30)))
+    #expect(try pixel(headed, x: 80, y: 80) == white)
+    // カギ線は上・右・下と回る。
+    let elbow = Annotation(tool: .line, start: start, end: end, bend: bend, lineShape: .elbow)
+    let bent = try AnnotationRenderer.compose(annotationFixture(), document: AnnotationDocument(annotations: [elbow]))
+    for (x, y) in [(20, 55), (80, 30), (140, 55)] { #expect(isInk(try pixel(bent, x: x, y: y))) }
+    #expect(try pixel(bent, x: 80, y: 80) == white)
+    // 矢じりは最後の線分の向きで、終点へ上から入る。
+    let arrow = Annotation(tool: .arrow, start: start, end: end, bend: bend, lineShape: .elbow)
+    let pointed = try AnnotationRenderer.compose(annotationFixture(), document: AnnotationDocument(annotations: [arrow]))
+    #expect(isInk(try pixel(pointed, x: 140, y: 72)))
+    #expect(try pixel(pointed, x: 152, y: 80) == white && pixel(pointed, x: 128, y: 80) == white)
+}
+
+@MainActor @Test func annotationMidHandleBendsTheSelectedLineAndGTogglesElbow() throws {
+    let canvas = AnnotationCanvas(image: try annotationFixture(), document: AnnotationDocument(), tool: .line)
+    canvas.frame = CGRect(x: 0, y: 0, width: 640, height: 480)
+    // 形は次に描く線へ引き継ぐ。ほかのテストへ残さない。
+    defer {
+        canvas.escape(); canvas.selectTool(.line)
+        if canvas.lineShape != .curve { canvas.toggleLineShape() }
+    }
+    func drag(from a: CGPoint, to b: CGPoint) throws {
+        canvas.mouseDown(with: try annotationMouseEvent(canvas, type: .leftMouseDown, at: a))
+        canvas.mouseDragged(with: try annotationMouseEvent(canvas, type: .leftMouseDragged, at: b))
+        canvas.mouseUp(with: try annotationMouseEvent(canvas, type: .leftMouseUp, at: b))
+    }
+    func near(_ a: CGPoint?, _ b: CGPoint) -> Bool { a.map { hypot($0.x - b.x, $0.y - b.y) < 0.01 } ?? false }
+    try drag(from: CGPoint(x: 20, y: 80), to: CGPoint(x: 140, y: 80))
+    let line = try #require(canvas.document.annotations.first)
+    #expect(line.bend == nil && line.lineShape == .curve && canvas.selection == [line.id])
+    // 描いた直後の線は選ばれている。真ん中のハンドルをドラッグすると、新しい線を描かずに曲げる。
+    try drag(from: CGPoint(x: 80, y: 80), to: CGPoint(x: 80, y: 30))
+    #expect(canvas.document.annotations.count == 1 && near(canvas.document.annotations[0].bend, CGPoint(x: 80, y: 30)))
+    // 元の直線の近くへ戻すと直線に戻る。
+    try drag(from: CGPoint(x: 80, y: 30), to: CGPoint(x: 80, y: 79))
+    #expect(canvas.document.annotations[0].bend == nil)
+    try drag(from: CGPoint(x: 80, y: 80), to: CGPoint(x: 80, y: 30))
+    #expect(near(canvas.document.annotations[0].bend, CGPoint(x: 80, y: 30)) && canvas.selection == [line.id])
+    // 大きく曲げた線は、終点を始点のそばへ寄せても線として残る。
+    try drag(from: CGPoint(x: 140, y: 80), to: CGPoint(x: 21, y: 80))
+    #expect(near(canvas.document.annotations[0].end, CGPoint(x: 21, y: 80)))
+    canvas.undoAnnotation()
+    #expect(near(canvas.document.annotations[0].end, CGPoint(x: 140, y: 80)))
+    // 取り消すと選択が外れる。⇧のクリックで選び直す。
+    canvas.mouseDown(with: try annotationMouseEvent(canvas, type: .leftMouseDown, at: CGPoint(x: 80, y: 30), flags: .shift))
+    canvas.mouseUp(with: try annotationMouseEvent(canvas, type: .leftMouseUp, at: CGPoint(x: 80, y: 30), flags: .shift))
+    #expect(canvas.selection == [line.id])
+    // Gは選んだ線をカギ線にし、1回の履歴に入れる。長押しの繰り返しでは切り替えない。
+    let g = try annotationKeyEvent(keyCode: 5, characters: "g")
+    canvas.keyDown(with: g)
+    #expect(canvas.document.annotations[0].lineShape == .elbow && canvas.lineShape == .elbow)
+    canvas.keyDown(with: try annotationKeyEvent(keyCode: 5, characters: "g", repeating: true))
+    #expect(canvas.document.annotations[0].lineShape == .elbow)
+    canvas.undoAnnotation()
+    #expect(canvas.document.annotations[0].lineShape == .curve)
+    canvas.redoAnnotation()
+    // 次に描く線もカギ線で始まる。
+    canvas.escape()
+    #expect(canvas.selection.isEmpty && canvas.lineShape == .elbow)
+    try drag(from: CGPoint(x: 20, y: 95), to: CGPoint(x: 140, y: 95))
+    #expect(canvas.document.annotations.count == 2 && canvas.document.annotations[1].lineShape == .elbow)
+    // 枠のツールではGを受けない。
+    canvas.selectTool(.rectangle)
+    let before = canvas.document
+    canvas.keyDown(with: g)
+    #expect(canvas.document == before && !canvas.showsLineShapeControl)
+}

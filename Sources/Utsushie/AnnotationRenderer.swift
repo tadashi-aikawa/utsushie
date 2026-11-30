@@ -180,11 +180,13 @@ enum AnnotationRenderer {
             for polygon in trace { context.addLines(between: polygon); context.closePath() }
             context.fillPath(using: .winding)
         case .line:
-            context.setLineCap(.round)
+            // 曲線・カギ線の形はCoreが決める。当たり判定・外接矩形と同じ線を描く。
+            let path = AnnotationGeometry.linePath(annotation, style: style)
+            context.setLineCap(.round); context.setLineJoin(.round)
             for outer in [true, false] {
                 context.setStrokeColor((outer ? UITheme.inkEdge(annotation.inkColor) : UITheme.ink(annotation.inkColor)).cgColor)
                 context.setLineWidth(style.lineWidth * 1.5 + (outer ? style.edge * 2 : 0))
-                context.move(to: annotation.start); context.addLine(to: annotation.end); context.strokePath()
+                context.addPath(path); context.strokePath()
             }
         case .freehand:
             guard let first = annotation.points.first else { return }
@@ -208,23 +210,17 @@ enum AnnotationRenderer {
             context.addPath(path); context.setStrokeColor(UITheme.ink(annotation.inkColor).cgColor)
             context.setLineWidth(style.lineWidth); context.strokePath()
         case .arrow:
-            let a = annotation.start, b = annotation.end
-            let angle = atan2(b.y - a.y, b.x - a.x)
             let line = style.lineWidth * 1.5
-            let length = max(line * 4, style.fontSize * 0.9)
-            let back = CGPoint(x: b.x - cos(angle) * length, y: b.y - sin(angle) * length)
-            let head = CGMutablePath()
-            head.move(to: b)
-            head.addLine(to: CGPoint(x: back.x - sin(angle) * length * 0.45, y: back.y + cos(angle) * length * 0.45))
-            head.addLine(to: CGPoint(x: back.x + sin(angle) * length * 0.45, y: back.y - cos(angle) * length * 0.45))
-            head.closeSubpath()
+            // 線は矢じりの付け根まで。矢じりは終点での線の向きに合わせる。
+            let shaft = AnnotationGeometry.linePath(annotation, style: style)
+            let head = AnnotationGeometry.arrowHead(annotation, style: style)
             context.setLineCap(.round); context.setLineJoin(.round)
             // 下地を先にまとめて描いてからインクを載せ、矢じりの付け根に縁の線を残さない。
             for outer in [true, false] {
                 let color = (outer ? UITheme.inkEdge(annotation.inkColor) : UITheme.ink(annotation.inkColor)).cgColor
                 context.setStrokeColor(color); context.setFillColor(color)
                 context.setLineWidth(line + (outer ? style.edge * 2 : 0))
-                context.move(to: a); context.addLine(to: back); context.strokePath()
+                context.addPath(shaft); context.strokePath()
                 context.addPath(head)
                 if outer { context.setLineWidth(style.edge * 2); context.drawPath(using: .fillStroke) }
                 else { context.fillPath() }

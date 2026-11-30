@@ -43,7 +43,7 @@ extension AnnotationDocument {
                                                     from: leader.target, to: leader.labelEdge) { return true }
             if annotation.tool == .highlighter { return AnnotationGeometry.highlighterIntersects(rect, annotation: annotation, style: style) }
             if [.line, .arrow, .freehand].contains(annotation.tool) {
-                let points = annotation.tool.usesPoints ? annotation.points : [annotation.start, annotation.end]
+                let points = annotation.tool.usesPoints ? annotation.points : AnnotationGeometry.drawnLinePoints(annotation, style: style)
                 let radius = style.lineWidth * 0.75 + style.edge
                 if zip(points, points.dropFirst()).contains(where: {
                     AnnotationGeometry.segmentIntersects(rect.insetBy(dx: -radius, dy: -radius), from: $0, to: $1)
@@ -162,8 +162,9 @@ extension AnnotationGeometry {
         return point
     }
 
+    /// snapは中点のハンドルを吸い付ける距離。表示上のptから換算して渡す。
     public static func resized(_ annotation: Annotation, handle: AnnotationResizeHandle, to point: CGPoint,
-                               shift: Bool, imageSize: CGSize, scale: Double = 1) -> Annotation {
+                               shift: Bool, imageSize: CGSize, scale: Double = 1, snap: Double = 0) -> Annotation {
         if [.rectangle, .spotlight].contains(annotation.tool) {
             var result = resized(annotation, handle: handle, to: point)
             let corner = [.topLeft, .topRight, .bottomRight, .bottomLeft].contains(handle)
@@ -181,7 +182,7 @@ extension AnnotationGeometry {
             default: break
             }
         }
-        return resized(annotation, handle: handle, to: point)
+        return resized(annotation, handle: handle, to: point, snap: snap, scale: scale)
     }
 
     private static func squareEndpoint(_ point: CGPoint, from anchor: CGPoint, tool: AnnotationTool, imageSize: CGSize) -> CGPoint {
@@ -202,19 +203,5 @@ extension AnnotationGeometry {
             }
         }
         return true
-    }
-
-    static func arrowHead(_ annotation: Annotation, style: AnnotationStyle) -> CGPath {
-        let style = style.forAnnotation(annotation)
-        let a = annotation.start, b = annotation.end
-        let angle = atan2(b.y - a.y, b.x - a.x)
-        let length = max(style.lineWidth * 6, style.fontSize * 0.9)
-        let back = CGPoint(x: b.x - cos(angle) * length, y: b.y - sin(angle) * length)
-        let path = CGMutablePath()
-        path.move(to: b)
-        path.addLine(to: CGPoint(x: back.x - sin(angle) * length * 0.45, y: back.y + cos(angle) * length * 0.45))
-        path.addLine(to: CGPoint(x: back.x + sin(angle) * length * 0.45, y: back.y - cos(angle) * length * 0.45))
-        path.closeSubpath()
-        return path
     }
 }

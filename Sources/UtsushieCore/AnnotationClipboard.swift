@@ -54,7 +54,8 @@ extension AnnotationDocument {
             let target = original.leaderTarget.map { CGPoint(x: $0.x + delta.x, y: $0.y + delta.y) }
             var copy = Annotation(tool: moved.tool, start: moved.start, end: moved.end, text: moved.text,
                                   leaderTarget: target, points: moved.points,
-                                  highlighterColor: moved.highlighterColor, darkBackground: moved.darkBackground, inkColor: moved.inkColor, size: moved.size)
+                                  highlighterColor: moved.highlighterColor, darkBackground: moved.darkBackground, inkColor: moved.inkColor, size: moved.size,
+                                  bend: moved.bend, lineShape: moved.lineShape)
             // 番号は新しいIDを追加した順で採番する。元の番号の文字列を複製しない。
             copy = AnnotationGeometry.placed(copy, bounds: bounds(of: copy, style: style), imageSize: imageSize, scale: scale)
             annotations.append(copy); ids.insert(copy.id)

@@ -261,6 +261,74 @@ private func brightToolbarColumns(_ image: CGImage) throws -> [Int] {
     #expect(editor.hintText == "⏎で確定 ・ ⇧⏎で改行")
 }
 
+@MainActor @Test func annotationToolbarOffersElbowOnlyForArrowsAndLines() throws {
+    let line = Annotation(tool: .line, start: CGPoint(x: 100, y: 100), end: CGPoint(x: 300, y: 100))
+    let area = Annotation(tool: .rectangle, start: CGPoint(x: 100, y: 200), end: CGPoint(x: 300, y: 300))
+    let initial = AnnotationDocument(annotations: [line, area])
+    let editor = AnnotationEditorController(image: try toolbarImage(), document: initial, screen: nil)
+    defer { editor.window.close() }
+    let bar = editor.toolbar, canvas = editor.canvas, controls = bar.lineShapeControls
+    editor.window.contentView?.layoutSubtreeIfNeeded()
+    bar.toolButtons[.rectangle]?.performClick(nil)
+    #expect(controls.isHidden && !bar.inkControls.isHidden)
+    // 選択ツールで直線を選ぶと出る。枠だけなら出ない。
+    bar.toolButtons[.selection]?.performClick(nil)
+    #expect(controls.isHidden)
+    canvas.mouseDown(with: try toolbarMouse(canvas, type: .leftMouseDown, at: CGPoint(x: 150, y: 100)))
+    canvas.mouseUp(with: try toolbarMouse(canvas, type: .leftMouseUp, at: CGPoint(x: 150, y: 100)))
+    #expect(canvas.selection == [line.id] && !controls.isHidden && controls.elbowButton.state == .off)
+    bar.frame = CGRect(x: 0, y: 0, width: bar.minimumWidth, height: 75)
+    bar.layoutSubtreeIfNeeded()
+    #expect(controls.frame.minX == bar.sizeControls.frame.maxX + 10 && controls.frame.minY == 46 && controls.frame.height == 25)
+    #expect(controls.frame.maxX < bar.dimensions.frame.minX)
+    #expect(controls.elbowButton.title == "カギ線" && controls.elbowButton.key == "G" && controls.elbowButton.face == .outline)
+    controls.elbowButton.performClick(nil)
+    #expect(canvas.document == initial.settingLineShape([line.id], shape: .elbow) && controls.elbowButton.state == .on)
+    #expect(editor.window.firstResponder === canvas)
+    // 戻して、次に描く線の形をほかのテストへ残さない。
+    controls.elbowButton.performClick(nil)
+    #expect(canvas.document == initial && controls.elbowButton.state == .off)
+    canvas.mouseDown(with: try toolbarMouse(canvas, type: .leftMouseDown, at: CGPoint(x: 200, y: 200)))
+    canvas.mouseUp(with: try toolbarMouse(canvas, type: .leftMouseUp, at: CGPoint(x: 200, y: 200)))
+    #expect(canvas.selection == [area.id] && controls.isHidden)
+}
+
+/// 任意のプレビュー出力先は検証用。曲げた線とハンドル、下段の「カギ線」を編集画面ごと描く。
+@MainActor @Test func annotationBentLinesPreview() throws {
+    guard let directory = ProcessInfo.processInfo.environment["UTSUSHIE_UI_PREVIEW_DIR"] else { return }
+    func p(_ x: Double, _ y: Double) -> CGPoint { CGPoint(x: x, y: y) }
+    let context = try AnnotationRenderer.bitmap(width: 960, height: 600)
+    context.setFillColor(CGColor(gray: 1, alpha: 1)); context.fill(CGRect(x: 0, y: 0, width: 960, height: 600))
+    context.setFillColor(CGColor(gray: 0.78, alpha: 1))
+    for row in 0..<4 { context.fill(CGRect(x: 300, y: 250 + row * 26, width: 380 - row * 40, height: 10)) }
+    let image = try #require(context.makeImage())
+    let selected = Annotation(tool: .arrow, start: p(760, 420), end: p(200, 150), bend: p(240, 400))
+    let annotations = [
+        selected,
+        Annotation(tool: .arrow, start: p(760, 470), end: p(120, 150), inkColor: .indigo, bend: p(120, 310), lineShape: .elbow),
+        Annotation(tool: .arrow, start: p(300, 120), end: p(660, 120), inkColor: .green, bend: p(480, 50), lineShape: .elbow),
+        Annotation(tool: .line, start: p(720, 60), end: p(900, 200), inkColor: .purple, lineShape: .elbow),
+        Annotation(tool: .line, start: p(720, 230), end: p(900, 330), inkColor: .orange, size: .largest, bend: p(860, 240)),
+        Annotation(tool: .arrow, start: p(60, 560), end: p(260, 500), inkColor: .black, size: .smallest, bend: p(150, 500)),
+        Annotation(tool: .arrow, start: p(420, 560), end: p(560, 470), size: .large, bend: p(555, 515), lineShape: .elbow),
+    ]
+    let editor = AnnotationEditorController(image: image, document: AnnotationDocument(annotations: annotations), screen: nil)
+    defer { editor.window.close() }
+    editor.toolbar.toolButtons[.selection]?.performClick(nil)
+    let canvas = editor.canvas
+    editor.window.contentView?.layoutSubtreeIfNeeded()
+    let handle = p(240, 400)
+    canvas.mouseDown(with: try toolbarMouse(canvas, type: .leftMouseDown, at: handle))
+    canvas.mouseUp(with: try toolbarMouse(canvas, type: .leftMouseUp, at: handle))
+    let root = try #require(editor.window.contentView)
+    root.layoutSubtreeIfNeeded()
+    let bitmap = try #require(root.bitmapImageRepForCachingDisplay(in: root.bounds))
+    root.cacheDisplay(in: root.bounds, to: bitmap)
+    let url = URL(fileURLWithPath: directory, isDirectory: true)
+    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    try bitmap.representation(using: .png, properties: [:])?.write(to: url.appendingPathComponent("bent-lines.png"))
+}
+
 @MainActor @Test func whiteInkColorButtonKeepsDarkEdgeAndShowsSelectedRing() throws {
     let button = InkColorButton(color: .white)
     button.frame = CGRect(x: 0, y: 0, width: 24, height: 25)

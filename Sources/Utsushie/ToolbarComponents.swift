@@ -364,6 +364,34 @@ final class AnnotationSizeControlsView: NSView {
     }
 }
 
+/// 矢印・直線をカギ線へ切り替える。大きさの右へ、区切り線を挟んで置く。
+@MainActor
+final class LineShapeControlsView: NSView {
+    let elbowButton = ToolbarButton(title: "カギ線", key: "G", face: .outline)
+    var naturalWidth: CGFloat { 12 + elbowButton.naturalWidth }
+    override var isFlipped: Bool { true }
+    init() {
+        super.init(frame: .zero)
+        isHidden = true
+        elbowButton.allowsMixedState = true
+        elbowButton.toolTip = "縦と横だけで曲がる線にする ・ 中点のハンドルで曲げる"
+        addSubview(elbowButton)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    func update(shape: LineShape?, enabled: Bool) {
+        elbowButton.state = shape.map { $0 == .elbow ? .on : .off } ?? .mixed
+        elbowButton.isEnabled = enabled; elbowButton.needsDisplay = true
+    }
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.white.withAlphaComponent(0.2).setFill()
+        CGRect(x: 0, y: 4, width: 1, height: 17).fill()
+    }
+    override func layout() {
+        super.layout()
+        elbowButton.frame = CGRect(x: 12, y: 0, width: elbowButton.naturalWidth, height: 25)
+    }
+}
+
 @MainActor
 final class AnnotationToolbarView: NSView {
     let toolButtons: [AnnotationTool: ToolbarButton]
@@ -376,6 +404,7 @@ final class AnnotationToolbarView: NSView {
     let highlighterControls = HighlighterControlsView()
     let inkControls = InkControlsView()
     let sizeControls = AnnotationSizeControlsView()
+    let lineShapeControls = LineShapeControlsView()
     let dimensions = NSTextField(labelWithString: "")
     let trays: [ToolbarTray]
     var minimumWidth: CGFloat {
@@ -419,7 +448,7 @@ final class AnnotationToolbarView: NSView {
         dimensions.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
         dimensions.textColor = UITheme.key
         trays.forEach { addSubview($0) }
-        [undoButton, redoButton, finishButton, zoomButton, hintView, highlighterControls, inkControls, sizeControls, dimensions].forEach { addSubview($0) }
+        [undoButton, redoButton, finishButton, zoomButton, hintView, highlighterControls, inkControls, sizeControls, lineShapeControls, dimensions].forEach { addSubview($0) }
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func draw(_ dirtyRect: NSRect) {
@@ -452,5 +481,7 @@ final class AnnotationToolbarView: NSView {
         let colorsRight = highlighterControls.isHidden ? inkControls.frame.maxX : highlighterControls.frame.maxX
         sizeControls.frame = CGRect(x: colorsRight + 10, y: 46, width: sizeControls.naturalWidth, height: 25)
         sizeControls.needsLayout = true
+        lineShapeControls.frame = CGRect(x: sizeControls.frame.maxX + 10, y: 46, width: lineShapeControls.naturalWidth, height: 25)
+        lineShapeControls.needsLayout = true
     }
 }

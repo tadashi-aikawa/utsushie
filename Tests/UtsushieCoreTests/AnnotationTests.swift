@@ -140,8 +140,9 @@ func annotationAreaInteractionResizesUnselectedEdgesAndMovesInteriorInSelection(
     let document = AnnotationDocument(annotations: [arrow, label, number, line, pen])
     let style = AnnotationStyle()
     for mode in AnnotationTool.allCases {
-        for (point, id) in [(CGPoint(x: 70, y: 30), arrow.id), (CGPoint(x: 70, y: 80), label.id), (CGPoint(x: 160, y: 100), number.id),
-                            (CGPoint(x: 70, y: 180), line.id), (CGPoint(x: 70, y: 240), pen.id)] {
+        // 矢印・直線は真ん中を外す。選んだ線の真ん中は、曲げる中点のハンドル。
+        for (point, id) in [(CGPoint(x: 50, y: 30), arrow.id), (CGPoint(x: 70, y: 80), label.id), (CGPoint(x: 160, y: 100), number.id),
+                            (CGPoint(x: 50, y: 180), line.id), (CGPoint(x: 70, y: 240), pen.id)] {
             for selected: Set<UUID> in [[], [id]] {
                 let action = document.interaction(at: point, selected: selected, tool: mode, style: style, tolerance: 7)
                 #expect(action == (mode == .selection ? .move(id) : .create))

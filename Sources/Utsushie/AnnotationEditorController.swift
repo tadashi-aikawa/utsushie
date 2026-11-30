@@ -85,6 +85,8 @@ final class AnnotationEditorController: NSObject, NSWindowDelegate {
         for button in toolbar.sizeControls.sizeButtons.values {
             button.target = self; button.action = #selector(selectSize(_:))
         }
+        toolbar.lineShapeControls.elbowButton.target = self
+        toolbar.lineShapeControls.elbowButton.action = #selector(toggleLineShape)
         toolbar.zoomButton.toolTip = "倍率メニュー ・ ピンチでも拡大縮小"
         root.bar = toolbar; root.canvas = canvas
         root.addSubview(canvas)
@@ -145,6 +147,8 @@ final class AnnotationEditorController: NSObject, NSWindowDelegate {
                                           enabled: !saving && canvas.isEnabled && !canvas.isInteracting)
         toolbar.inkControls.update(color: canvas.inkColor, enabled: !saving && canvas.isEnabled && !canvas.isInteracting)
         toolbar.sizeControls.update(size: canvas.annotationSize, enabled: !saving && canvas.isEnabled && !canvas.isInteracting)
+        toolbar.lineShapeControls.isHidden = colorControls != .ink || !canvas.showsLineShapeControl
+        toolbar.lineShapeControls.update(shape: canvas.lineShape, enabled: !saving && canvas.isEnabled && !canvas.isInteracting)
         [undoButton, redoButton, finishButton, toolbar.aiButton, toolbar.zoomButton].forEach { $0.needsDisplay = true }
         toolbar.needsLayout = true
     }
@@ -248,6 +252,11 @@ final class AnnotationEditorController: NSObject, NSWindowDelegate {
         canvas.applyInkColor(sender.color)
         window.makeFirstResponder(canvas)
     }
+    @objc private func toggleLineShape() {
+        guard !saving else { return }
+        canvas.toggleLineShape()
+        window.makeFirstResponder(canvas)
+    }
     @objc private func toggleHighlighterBackground() {
         guard !saving else { return }
         canvas.applyHighlighterAction(.toggleDarkBackground)
@@ -304,7 +313,11 @@ final class AnnotationEditorController: NSObject, NSWindowDelegate {
     }
     func windowDidResignKey(_ notification: Notification) { canvas.releaseSpace() }
     // システム設定でポインタの大きさを変えて戻ったときも、見本の大きさを合わせる。
-    func windowDidBecomeKey(_ notification: Notification) { AnnotationToolCursor.reloadSystemCursorScale() }
+    func windowDidBecomeKey(_ notification: Notification) {
+        AnnotationToolCursor.reloadSystemCursorScale()
+        // 次に描く注釈の色・大きさ・形はプロセス内で共有する。ほかの編集画面で変えた値を下段へ映す。
+        update()
+    }
 }
 
 @MainActor
@@ -366,6 +379,8 @@ final class AnnotationCanvas: NSView, NSTextViewDelegate {
     private static var lastHighlighterColor: HighlighterColor = .yellow
     private static var lastHighlighterDarkBackground = false
     private static var lastInkColor: InkColor = .red
+    // 次に描く矢印・直線の形。色と同じく、続けて描く線で選び直さずに済ませる。
+    private static var lastLineShape: LineShape = .curve
     // 各ツールの大きさを、編集画面を開き直しても同じプロセス内で保つ。
     private static var lastSizes: [AnnotationTool: AnnotationSize] = [:]
     // 選択ツールで開いた編集画面の、Vで戻る先。プロセス内で最後に使った作成ツール。
@@ -482,6 +497,27 @@ final class AnnotationCanvas: NSView, NSTextViewDelegate {
         onUserOperation?()
         Self.lastInkColor = color
         if !selectedInkAnnotations.isEmpty { history.commit(history.document.settingInk(selection, color: color)) }
+        changed()
+    }
+    private var selectedLines: [Annotation] {
+        history.document.annotations.filter { selection.contains($0.id) && $0.tool.bends }
+    }
+    var showsLineShapeControl: Bool {
+        AnnotationToolbarPresentation.showsLineShapeControl(tool: tool,
+            selectedTools: history.document.annotations.filter { selection.contains($0.id) }.map(\.tool))
+    }
+    /// 選んだ線の形。混在ならnil。選んでいなければ次に描く線の形。
+    var lineShape: LineShape? {
+        let shapes = Set(selectedLines.map(\.lineShape))
+        return shapes.isEmpty ? Self.lastLineShape : shapes.count == 1 ? shapes.first : nil
+    }
+    func toggleLineShape() {
+        guard isEnabled, !isInteracting, window?.attachedSheet == nil, showsLineShapeControl else { return }
+        onUserOperation?()
+        // 混在はカギ線へそろえる。暗い地の切り替えと同じ。
+        let shape: LineShape = lineShape == .elbow ? .curve : .elbow
+        Self.lastLineShape = shape
+        if !selectedLines.isEmpty { history.commit(history.document.settingLineShape(selection, shape: shape)) }
         changed()
     }
     var highlighterColor: HighlighterColor? {
@@ -783,7 +819,8 @@ final class AnnotationCanvas: NSView, NSTextViewDelegate {
         }
         let start = AnnotationGeometry.creationStart(p, tool: tool, imageSize: imageSize, size: defaultSize, scale: styleScale)
         let annotation = Annotation(tool: tool, start: start, highlighterColor: Self.lastHighlighterColor,
-                                    darkBackground: Self.lastHighlighterDarkBackground, inkColor: Self.lastInkColor, size: defaultSize)
+                                    darkBackground: Self.lastHighlighterDarkBackground, inkColor: Self.lastInkColor, size: defaultSize,
+                                    lineShape: Self.lastLineShape)
         highlighterStraight = event.modifierFlags.contains(.shift)
         frozenImageRect = imageRect
         gesture = [.text, .number].contains(tool) ? .label(annotation) : .create(annotation)
@@ -838,7 +875,9 @@ final class AnnotationCanvas: NSView, NSTextViewDelegate {
             preview = history.document.moving(ids, by: delta, imageSize: imageSize, grabbedLeader: leader)
             changed(); return
         case .resize(let initial, let handle):
-            annotation = AnnotationGeometry.resized(initial, handle: handle, to: p, shift: shift, imageSize: imageSize, scale: styleScale)
+            // 中点のハンドルは表示上6ptで、直線・L字へ吸い付ける。
+            annotation = AnnotationGeometry.resized(initial, handle: handle, to: p, shift: shift, imageSize: imageSize, scale: styleScale,
+                                                    snap: 6 / displayScale)
         case .pan: return
         }
         annotation = placed(annotation)
@@ -900,8 +939,10 @@ final class AnnotationCanvas: NSView, NSTextViewDelegate {
         case .move, .label, .pan, .marquee, .crop: annotation = nil
         }
         if let annotation, ![.text, .number].contains(annotation.tool),
-           !(annotation.tool.usesPoints
-             ? annotation.points.contains { hypot($0.x - annotation.start.x, $0.y - annotation.start.y) * displayScale > 4 }
+           // 曲げた矢印・直線は、端点が近くても線の通る点で測る。大きく曲げた線の端点を寄せても消さない。
+           !(annotation.tool.usesPoints || annotation.tool.bends
+             ? (annotation.tool.usesPoints ? annotation.points : AnnotationGeometry.linePoints(annotation))
+                .contains { hypot($0.x - annotation.start.x, $0.y - annotation.start.y) * displayScale > 4 }
              : AnnotationGeometry.isValidDrag(tool: annotation.tool, from: annotation.start, to: annotation.end, displayScale: displayScale)) {
             if case .create = gesture { selection = [] }
             return
@@ -945,6 +986,10 @@ final class AnnotationCanvas: NSView, NSTextViewDelegate {
         }
         if showsHighlighterControls, let action = HighlighterAction(keyCode: event.keyCode, shift: flags.contains(.shift), modified: colorModified, editingText: isEditingText) {
             if !event.isARepeat { applyHighlighterAction(action) }
+            return
+        }
+        if showsLineShapeControl, LineShape.toggles(keyCode: event.keyCode, modified: !flags.isEmpty, editingText: isEditingText) {
+            if !event.isARepeat { toggleLineShape() }
             return
         }
         // ⌥を先に押していても、スペースはパンを優先する。押す順で操作が入れ替わらないため。
@@ -1111,9 +1156,17 @@ final class AnnotationCanvas: NSView, NSTextViewDelegate {
             NSColor.white.setStroke(); border.lineWidth = 3; border.stroke()
             UITheme.indigo.setStroke(); border.lineWidth = 2; border.stroke()
             // 別の種類の作成ツールではハンドルで変形しないので、押せないハンドルを見せない。
-            for handle in displayedSelection.count == 1 && marqueeRect == nil && actingTool.reshapes(selected.tool) ? AnnotationGeometry.handles(for: selected) : [] {
+            let showsHandles = displayedSelection.count == 1 && marqueeRect == nil && actingTool.reshapes(selected.tool)
+            for handle in showsHandles ? AnnotationGeometry.handles(for: selected) : [] {
                 let p = viewPoint(handle), r = CGRect(x: p.x - 5, y: p.y - 5, width: 10, height: 10)
                 let circle = NSBezierPath(ovalIn: r)
+                NSColor.white.setFill(); circle.fill()
+                UITheme.indigo.setStroke(); circle.lineWidth = 2; circle.stroke()
+            }
+            // 中点のハンドルは端点より小さい8ptにし、曲げる場所と端を動かす場所を見分ける。
+            if showsHandles, let bend = AnnotationGeometry.bendHandle(for: selected) {
+                let p = viewPoint(bend)
+                let circle = NSBezierPath(ovalIn: CGRect(x: p.x - 4, y: p.y - 4, width: 8, height: 8))
                 NSColor.white.setFill(); circle.fill()
                 UITheme.indigo.setStroke(); circle.lineWidth = 2; circle.stroke()
             }

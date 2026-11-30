@@ -23,6 +23,11 @@ public enum AnnotationToolbarPresentation {
         colorControls(tool: tool, selectedTools: selectedTools) != .none
     }
 
+    /// カギ線の切り替え。矢印・直線のツールか、選択ツールで矢印・直線を選んでいるときだけ出す。
+    public static func showsLineShapeControl(tool: AnnotationTool, selectedTools: [AnnotationTool]) -> Bool {
+        tool.bends || tool == .selection && selectedTools.contains(where: \.bends)
+    }
+
     public static func colorControls(tool: AnnotationTool, selectedTools: [AnnotationTool]) -> AnnotationColorControls {
         if tool == .highlighter { return .highlighter }
         if tool.usesInkColor { return .ink }

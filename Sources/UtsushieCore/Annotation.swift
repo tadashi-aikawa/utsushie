@@ -206,8 +206,12 @@ public struct Annotation: Equatable, Sendable, Identifiable {
     public var darkBackground: Bool
     public var inkColor: InkColor
     public var size: AnnotationSize
+    /// 矢印・直線の中点のハンドルの位置。nilならハンドルを動かしていない。曲線は直線、カギ線は既定の階段になる。
+    public var bend: CGPoint?
+    public var lineShape: LineShape
     public init(id: UUID = UUID(), tool: AnnotationTool, start: CGPoint, end: CGPoint? = nil, text: String = "", leaderTarget: CGPoint? = nil, points: [CGPoint] = [],
-                highlighterColor: HighlighterColor = .yellow, darkBackground: Bool = false, inkColor: InkColor = .red, size: AnnotationSize = .normal) {
+                highlighterColor: HighlighterColor = .yellow, darkBackground: Bool = false, inkColor: InkColor = .red, size: AnnotationSize = .normal,
+                bend: CGPoint? = nil, lineShape: LineShape = .curve) {
         self.id = id; self.tool = tool; self.start = start; self.end = end ?? start; self.text = text
         self.leaderTarget = [.text, .number].contains(tool) ? leaderTarget : nil
         self.points = tool.usesPoints ? (points.isEmpty ? [start, end ?? start] : points) : []
@@ -215,9 +219,12 @@ public struct Annotation: Equatable, Sendable, Identifiable {
         self.darkBackground = tool == .highlighter && darkBackground
         self.inkColor = tool.usesInkColor ? inkColor : .red
         self.size = tool.usesSize ? size : .normal
+        self.bend = tool.bends ? bend : nil
+        self.lineShape = tool.bends ? lineShape : .curve
     }
     public var rect: CGRect {
-        let vertices = tool.usesPoints ? points : [start, end]
+        // 曲げた矢印・直線は、端点の外へふくらんだ分も含める。
+        let vertices = tool.usesPoints ? points : tool.bends ? AnnotationGeometry.linePoints(self) : [start, end]
         let xs = vertices.map(\.x), ys = vertices.map(\.y)
         return CGRect(x: xs.min() ?? start.x, y: ys.min() ?? start.y,
                       width: (xs.max() ?? start.x) - (xs.min() ?? start.x),
@@ -229,6 +236,7 @@ public struct Annotation: Equatable, Sendable, Identifiable {
         result.start.x += delta.x; result.start.y += delta.y
         result.end.x += delta.x; result.end.y += delta.y
         result.points = points.map { CGPoint(x: $0.x + delta.x, y: $0.y + delta.y) }
+        result.bend = bend.map { CGPoint(x: $0.x + delta.x, y: $0.y + delta.y) }
         if movingLeader { result.leaderTarget = leaderTarget.map { CGPoint(x: $0.x + delta.x, y: $0.y + delta.y) } }
         return result
     }
@@ -330,8 +338,11 @@ public struct AnnotationDocument: Equatable, Sendable {
         }) { return leader.id }
         return ordered.reversed().first { annotation in
             let style = style.forAnnotation(annotation)
-            if [.arrow, .line].contains(annotation.tool) {
-                return AnnotationGeometry.distance(point, toSegmentFrom: annotation.start, to: annotation.end) <= max(tolerance, style.lineWidth * 0.75 + style.edge)
+            if annotation.tool.bends {
+                let points = AnnotationGeometry.drawnLinePoints(annotation, style: style)
+                return zip(points, points.dropFirst()).contains {
+                    AnnotationGeometry.distance(point, toSegmentFrom: $0, to: $1) <= max(tolerance, style.lineWidth * 0.75 + style.edge)
+                }
             }
             if annotation.tool == .highlighter {
                 return AnnotationGeometry.highlighterContains(point, annotation: annotation, style: style, tolerance: tolerance)
@@ -398,9 +409,11 @@ public struct AnnotationDocument: Equatable, Sendable {
         guard let handle = AnnotationGeometry.resizeHandle(at: point, annotation: annotation, tolerance: tolerance, edgeTolerance: band) else { return nil }
         // ラベルに隠れた指す点は、選択してつまみが見えるまではラベルの移動を奪わない。
         guard handle != .leaderTarget || selected.contains(annotation.id) || leaderSegment(for: annotation, style: style) != nil else { return nil }
+        // 中点のハンドルは選んで見えている間だけ効かせる。選んでいない線の真ん中は、つかんで動かす場所に残す。
+        guard handle != .bend || selected.contains(annotation.id) else { return nil }
         return handle
     }
-    /// 余白は保存せず、外に中心があるラベル・枠と、外に端点がある矢印・外に点がある手書きから毎回求める。
+    /// 余白は保存せず、外に中心があるラベル・枠と、外を通る矢印・直線、外に点がある手書きから毎回求める。
     public func exportLayout(imageSize: CGSize) -> AnnotationExportLayout {
         let image = CGRect(origin: .zero, size: imageSize)
         var minX = image.minX, minY = image.minY, maxX = image.maxX, maxY = image.maxY
@@ -409,7 +422,12 @@ public struct AnnotationDocument: Equatable, Sendable {
             let rect = bounds(of: annotation, style: style)
             let isOutside: Bool
             switch annotation.tool {
-            case .arrow, .line: isOutside = !AnnotationGeometry.contains(annotation.start, in: image) || !AnnotationGeometry.contains(annotation.end, in: image)
+            // 端点が中にあっても、曲げた線が外へふくらめば余白を広げる。
+            // 曲線の点は計算の誤差を持つ。画像の縁に沿う線を、誤差だけで外と数えない。
+            // 矢じりの張り出しでは広げない。曲げていない矢印と同じく、線の通る点だけで決める。
+            case .arrow, .line:
+                let tolerant = image.insetBy(dx: -1e-6, dy: -1e-6)
+                isOutside = AnnotationGeometry.drawnLinePoints(annotation, style: style).contains { !AnnotationGeometry.contains($0, in: tolerant) }
             case .freehand: isOutside = annotation.points.contains { !AnnotationGeometry.contains($0, in: image) }
             default: isOutside = !AnnotationGeometry.containsCenter(of: rect, in: image)
             }
@@ -442,6 +460,8 @@ public struct AnnotationExportLayout: Equatable, Sendable {
 
 public enum AnnotationResizeHandle: Equatable, Sendable {
     case topLeft, topRight, bottomRight, bottomLeft, top, right, bottom, left, arrowStart, arrowEnd, leaderTarget
+    /// 矢印・直線の中点のハンドル。
+    case bend
 }
 public enum AnnotationInteraction: Equatable, Sendable {
     /// leaderは引き出し線の途中をつかんだこと。ラベルと指す点をまとめて動かす。
@@ -457,7 +477,7 @@ public enum AnnotationInteraction: Equatable, Sendable {
             case .topRight, .bottomLeft: return .diagonalUp
             case .top, .bottom: return .vertical
             case .left, .right: return .horizontal
-            case .arrowStart, .arrowEnd, .leaderTarget: return .crosshair
+            case .arrowStart, .arrowEnd, .leaderTarget, .bend: return .crosshair
             }
         }
     }
@@ -491,6 +511,8 @@ public enum AnnotationGeometry {
         if [.arrow, .line].contains(annotation.tool) {
             if hypot(point.x - annotation.start.x, point.y - annotation.start.y) <= tolerance { return .arrowStart }
             if hypot(point.x - annotation.end.x, point.y - annotation.end.y) <= tolerance { return .arrowEnd }
+            // 短い線では端点を優先する。中点のハンドルは端点の後で判定する。
+            if let bend = bendHandle(for: annotation), hypot(point.x - bend.x, point.y - bend.y) <= tolerance { return .bend }
             return nil
         }
         guard [.rectangle, .spotlight, .mosaic].contains(annotation.tool) else { return nil }
@@ -508,10 +530,11 @@ public enum AnnotationGeometry {
         }
         return nil
     }
-    public static func resized(_ annotation: Annotation, handle: AnnotationResizeHandle, to point: CGPoint) -> Annotation {
+    public static func resized(_ annotation: Annotation, handle: AnnotationResizeHandle, to point: CGPoint, snap: Double = 0, scale: Double = 1) -> Annotation {
         var result = annotation
         let r = annotation.rect
         switch handle {
+        case .bend: return bending(annotation, to: point, snap: snap, scale: scale)
         case .leaderTarget: result.leaderTarget = point
         case .arrowStart: result.start = point
         case .arrowEnd: result.end = point
@@ -572,15 +595,14 @@ public enum AnnotationGeometry {
         case .line, .freehand: return bounds.insetBy(dx: -style.lineWidth * 0.75 - style.edge, dy: -style.lineWidth * 0.75 - style.edge)
         case .highlighter: return bounds.insetBy(dx: -style.highlighterTip.width / 2, dy: -style.highlighterTip.height / 2)
         case .arrow:
-            let a = annotation.start, b = annotation.end
-            let angle = atan2(b.y - a.y, b.x - a.x)
             let line = style.lineWidth * 1.5
-            let length = max(line * 4, style.fontSize * 0.9)
-            let back = CGPoint(x: b.x - cos(angle) * length, y: b.y - sin(angle) * length)
-            let p = CGPoint(x: back.x - sin(angle) * length * 0.45, y: back.y + cos(angle) * length * 0.45)
-            let q = CGPoint(x: back.x + sin(angle) * length * 0.45, y: back.y - cos(angle) * length * 0.45)
-            let head = CGRect(x: min(b.x, p.x, q.x), y: min(b.y, p.y, q.y), width: max(b.x, p.x, q.x) - min(b.x, p.x, q.x), height: max(b.y, p.y, q.y) - min(b.y, p.y, q.y))
-            return bounds.insetBy(dx: -line / 2 - style.edge, dy: -line / 2 - style.edge).union(head.insetBy(dx: -style.edge, dy: -style.edge))
+            let head = arrowHead(annotation, style: style).boundingBoxOfPath
+            // 曲線の矢印は、矢じりに隠して描かない端を外接矩形に入れない。描いた線の点で測り直す。
+            let points = drawnLinePoints(annotation, style: style)
+            let xs = points.map(\.x), ys = points.map(\.y)
+            let drawn = curveControl(of: annotation) == nil ? bounds
+                : CGRect(x: xs.min()!, y: ys.min()!, width: xs.max()! - xs.min()!, height: ys.max()! - ys.min()!)
+            return drawn.insetBy(dx: -line / 2 - style.edge, dy: -line / 2 - style.edge).union(head.insetBy(dx: -style.edge, dy: -style.edge))
         case .selection, .crop, .mosaic: return bounds
         }
     }
