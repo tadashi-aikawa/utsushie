@@ -20,6 +20,8 @@ final class ImagePinController {
     var activate: () -> Void = { if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) } }
     /// ピンが刺さり影が浮き出る演出を付けるか。視差効果を減らす設定では、止まった見た目でその場に出す。
     var animatesEntrance: () -> Bool = { !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    /// 演出の保険の秒数。`ImagePinView`の同名の値へ渡す。
+    var entranceTimeout = ImagePinEntrance.duration + 0.5
     private var localMagnify: Any?
     private var globalMagnify: Any?
 
@@ -70,6 +72,7 @@ final class ImagePinController {
                            frame: ImagePinGeometry.initialFrame(size: natural, anchor: anchor, visible: visible))
         pin.activate = activate
         pin.animatesEntrance = animatesEntrance()
+        pin.entranceTimeout = entranceTimeout
         pin.onClose = { [weak self, weak pin] in
             guard let self, let pin else { return }
             pins.removeAll { $0 === pin }
@@ -113,6 +116,7 @@ final class ImagePin {
     var onClose: (() -> Void)?
     var activate: () -> Void = {}
     var animatesEntrance = true
+    var entranceTimeout = ImagePinEntrance.duration + 0.5
     private let view: ImagePinView
     private(set) var closed = false
 
@@ -141,6 +145,7 @@ final class ImagePin {
     }
     func show() {
         guard !closed else { return }
+        view.entranceTimeout = entranceTimeout
         if animatesEntrance { view.beginEntrance() }
         panel.orderFrontRegardless()
     }
@@ -193,6 +198,11 @@ final class ImagePinView: NSView {
     private var entranceLink: CADisplayLink?
     private var entranceStart: CFTimeInterval?
     private var entranceDeadline: Task<Void, Never>?
+    /// 画面の更新が届かないときに、止まった見た目へ戻すまでの秒数。
+    var entranceTimeout = ImagePinEntrance.duration + 0.5
+    /// 試験用。画面の更新ごとに、その回の時刻と次の表示の時刻を差し替える。nilなら更新の時刻を使う。
+    /// 負荷で更新が間引かれると、更新の時刻では途中の値を見る前に演出が終わるため。経過秒の計算は同じものを通す。
+    var entranceClock: ((CADisplayLink) -> (timestamp: CFTimeInterval, target: CFTimeInterval))?
     private let imageView = ImagePinImageView()
     private let overlay = ImagePinOverlayView()
 
@@ -334,16 +344,18 @@ final class ImagePinView: NSView {
         link.add(to: .main, forMode: .common)
         entranceLink = link
         // 画面の更新が届かなくても、止まった見た目へ必ず戻す。ピンと影が出ないまま残らないため。
+        let timeout = entranceTimeout
         entranceDeadline = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(ImagePinEntrance.duration + 0.5))
+            try? await Task.sleep(for: .seconds(timeout))
             guard !Task.isCancelled else { return }
             self?.endEntrance()
         }
     }
     @objc private func stepEntrance(_ link: CADisplayLink) {
-        let start = entranceStart ?? link.timestamp
+        let time = entranceClock?(link) ?? (timestamp: link.timestamp, target: link.targetTimestamp)
+        let start = entranceStart ?? time.timestamp
         entranceStart = start
-        advanceEntrance(to: link.targetTimestamp - start)
+        advanceEntrance(to: time.target - start)
     }
     /// 経過秒を進める。演出の長さに着いたら更新を止め、止まった見た目へ戻す。
     func advanceEntrance(to time: Double) {

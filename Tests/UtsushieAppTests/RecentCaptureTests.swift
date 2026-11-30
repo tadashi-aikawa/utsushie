@@ -391,8 +391,11 @@ func libraryRestoresSavedFrameBeforeAttachingDelegateAndKeepsGridPositive(_ save
 }
 
 @MainActor @Test func videoExportCountOutlivesLibraryCard() throws {
+    // 専用のフォルダに置く。カードを足すとフォルダ全体をメインスレッドで列挙するので、共有の一時フォルダでは件数しだいで数十秒止まり、ほかの試験を落とす。
+    let dir = try recentDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
     let thumbnails = recentController()
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).mp4")
+    let url = dir.appendingPathComponent("\(UUID().uuidString).mp4")
     thumbnails.add(SharedArtifact(url: url, kind: .mp4, width: 2, height: 2, byteCount: 0, duration: 1),
                    image: nil, copied: false, seconds: 100, screen: nil, libraryOnly: true)
     let card = try #require(thumbnails.card(for: url))

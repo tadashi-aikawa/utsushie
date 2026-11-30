@@ -14,12 +14,37 @@ import UtsushieCore
         windowNumber: window?.windowNumber ?? 0, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code))
 }
 
+/// 実時間でなく確かめた回数で上限を決める。ほかの試験がメインスレッドを長く止めると、実時間の上限はその間に尽きるため。
+/// 回数は画面の更新が間引かれても届くよう多めにする。
 @MainActor private func waitFor(_ condition: () -> Bool) async throws {
-    for _ in 0..<400 {
+    for _ in 0..<1000 {
         if condition() { return }
         try await Task.sleep(for: .milliseconds(5))
     }
     Issue.record("待っている状態になりませんでした")
+}
+
+/// 演出の時刻を、実際の画面の更新1回ごとに決まった秒数だけ進める。
+/// 全件の試験では更新が間引かれ、更新の時刻のままでは途中の値を見る前に演出が終わるため。
+@MainActor private final class EntranceTicks {
+    static let step = 0.02
+    /// 更新の時刻の起点。0だと、製品が起点を引き忘れても経過秒が合ってしまうため。
+    static let origin = 1000.0
+    private(set) var count = 0
+    /// この回数に着いたら、更新が届いても時刻を進めない。nilなら進め続ける。
+    /// 待つ間に更新が重なって演出が終わり、途中の値を見逃さないため。
+    var pausesAt: Int?
+    /// 最後の更新で渡した経過秒。
+    var elapsed: Double { Double(count) * Self.step }
+    /// 浮かべた直後、最初の更新が届く前に付ける。経過秒は製品と同じく、最初の更新の時刻からの差で決まる。
+    init(_ view: ImagePinView, pausesAt: Int? = nil) {
+        self.pausesAt = pausesAt
+        // ビューが時計を持ち続ける。時計はビューを持たないので循環しない。
+        view.entranceClock = { _ in
+            if self.pausesAt.map({ self.count < $0 }) ?? true { self.count += 1 }
+            return (Self.origin + Double(self.count - 1) * Self.step, Self.origin + self.elapsed)
+        }
+    }
 }
 
 @MainActor @Test func pinShowsTheImageAtThePointSizeOverTheCapturedAreaAndIsExcludedFromCapture() throws {
@@ -132,17 +157,24 @@ import UtsushieCore
     // 浮かべると前面になる。試験ではアプリを前面へ出さない。
     controller.activate = {}
     controller.animatesEntrance = { true }
+    // 保険の時間切れでは止めない。止まった見た目へ戻るのは、画面の更新で演出の長さに着いたときだけになる。
+    controller.entranceTimeout = 600
     defer { controller.closeAll() }
     let pin = controller.show(try pinImage(width: 200, height: 100), scale: 1, anchor: nil, screen: NSScreen.main)
     let view = try #require(pin.panel.contentView as? ImagePinView)
+    let ticks = EntranceTicks(view)
     // 出した直後から演出が進み、止まった見た目へ戻る。画像の枠は演出の間も動かさない。
     let frame = pin.imageFrame
     #expect(view.entranceTime != nil)
-    // 画面の更新で経過秒が進む。保険の時間切れは途中の値を経ずに止めるので、途中の値が見えれば更新で進んでいる。
-    // 経過時間では測らない。ほかの試験と並ぶと更新が遅れ、時間切れと見分けられないため。
-    try await waitFor { (view.entranceTime ?? 0) > 0 }
+    // 保険では止まらないので、止まった見た目へ戻れば画面の更新で演出の長さに着いている。
     try await waitFor { view.entranceTime == nil }
+    #expect(ticks.elapsed >= ImagePinEntrance.duration - EntranceTicks.step / 2)
     #expect(pin.imageFrame == frame)
+    // 画面の更新で進まなくても、保険の時間切れで止まった見た目へ戻る。
+    view.entranceClock = { _ in (0, 0) }; view.entranceTimeout = 0.05
+    view.beginEntrance()
+    try await waitFor { view.entranceTime == nil }
+    view.entranceClock = nil; view.entranceTimeout = ImagePinEntrance.duration + 0.5
     // 更新が演出の長さに着いたら、保険を待たずにその場で止まる。
     view.beginEntrance()
     view.advanceEntrance(to: ImagePinEntrance.duration / 2)
@@ -166,22 +198,32 @@ import UtsushieCore
     // 浮かべると前面になる。試験ではアプリを前面へ出さない。
     controller.activate = {}
     controller.animatesEntrance = { true }
+    // 保険の時間切れでは止めない。止まった見た目へ戻るのは、画面の更新で演出の長さに着いたときだけになる。
+    controller.entranceTimeout = 600
     defer { controller.closeAll() }
     let first = controller.show(try pinImage(width: 200, height: 100), scale: 1, anchor: nil, screen: NSScreen.main)
     let second = controller.show(try pinImage(width: 200, height: 100), scale: 1, anchor: nil, screen: NSScreen.main)
     let firstView = try #require(first.panel.contentView as? ImagePinView)
     let secondView = try #require(second.panel.contentView as? ImagePinView)
-    // 刺さって影が広がり始めてから、1枚目を拡大し、2枚目を閉じる。
-    try await waitFor { (firstView.entranceTime ?? 0) > ImagePinEntrance.approach + 0.05 }
+    // 刺さって影が広がり始めた0.26秒で両方の時刻を留め、1枚目を拡大し、演出の途中の2枚目を閉じる。
+    let paused = 13
+    let firstTicks = EntranceTicks(firstView, pausesAt: paused)
+    let secondTicks = EntranceTicks(secondView, pausesAt: paused)
+    try await waitFor { firstTicks.count == paused && secondTicks.count == paused }
+    #expect((firstView.entranceTime ?? 0) > ImagePinEntrance.approach + 0.05)
+    #expect(secondView.entranceTime != nil)
     let start = first.imageFrame
     first.zoom(by: 2, around: CGPoint(x: start.midX, y: start.midY))
     let zoomed = first.imageFrame
     #expect(zoomed.size == CGSize(width: 400, height: 200))
     second.close()
     #expect(secondView.entranceTime == nil)
-    // 1枚目は止まらずに進み、拡大した枠のまま止まった見た目へ戻る。
+    // 1枚目は止まらずに画面の更新で進み、拡大した枠のまま止まった見た目へ戻る。
     #expect(firstView.entranceTime != nil)
+    firstTicks.pausesAt = nil
     try await waitFor { firstView.entranceTime == nil }
+    // 閉じた操作で止まったのではなく、画面の更新で演出の長さに着いて止まった。
+    #expect(firstTicks.elapsed >= ImagePinEntrance.duration - EntranceTicks.step / 2)
     #expect(first.imageFrame == zoomed)
     #expect(first.panel.frame == ImagePinGeometry.panelFrame(image: zoomed))
 }
