@@ -26,6 +26,10 @@ private func recentDirectory() throws -> URL {
     controller.annotationConfig = { UtsushieConfig() }
     return controller
 }
+/// 最新10件の記憶は、保存フォルダの列挙がメインスレッドの外で終わってから絞られる。
+@MainActor private func settleRecentMemory(_ controller: ThumbnailController) async {
+    while let task = controller.memoryTask { await task.value }
+}
 @MainActor private func closeRecentCards(_ controller: ThumbnailController) {
     for card in controller.cards { controller.remove(card.id) }
 }
@@ -133,10 +137,12 @@ func allCardLifetimesPauseDuringEitherEditorAndResumeIndependently(_ video: Bool
     for second in 1...10 {
         controller.add(try recentArtifact(original, in: dir, seconds: Double(second)), image: original, copied: false, seconds: 5, screen: nil)
     }
+    await settleRecentMemory(controller)
     #expect(controller.recentImages.count == 10 && controller.recentImages.state(for: artifact.url) == nil)
     try await controller.restore(artifact.url, seconds: 5, screen: nil)
     let evicted = try #require(controller.card(for: artifact.url)?.imageState)
     #expect(evicted.original !== original && evicted.history.document.annotations.isEmpty)
+    await settleRecentMemory(controller)
     #expect(controller.recentImages.count == 10)
 }
 
@@ -145,9 +151,177 @@ func allCardLifetimesPauseDuringEitherEditorAndResumeIndependently(_ video: Bool
     let files = (0..<12).map { index in
         RecentCaptureFile(url: URL(fileURLWithPath: "/tmp/recent-\(index).\(index.isMultiple(of: 2) ? "webp" : "mp4")"), date: Date(timeIntervalSince1970: Double(index)))
     }
-    for file in files where file.kind == .webP { memory.remember(ImageEditState(original: image, scale: nil), at: file.url, among: files) }
+    for file in files where file.kind == .webP { memory.remember(ImageEditState(original: image, scale: nil), at: file.url) }
+    memory.retain(files)
     #expect(memory.count == 5 && memory.state(for: files[0].url) == nil && memory.state(for: files[2].url) != nil)
     memory.retain([]); #expect(memory.count == 0)
+}
+
+@MainActor @Test func recentMemoryKeepsImagesRememberedAfterTheEnumerationStarted() throws {
+    let image = try recentImage(), memory = RecentImageMemory()
+    let files = (0..<11).map { RecentCaptureFile(url: URL(fileURLWithPath: "/tmp/recent-\($0).webp"), date: Date(timeIntervalSince1970: Double($0))) }
+    for file in files { memory.remember(ImageEditState(original: image, scale: nil), at: file.url) }
+    let mark = memory.mark
+    // 列挙を始めた後に保存した画像は、その列挙の結果に載らない。
+    let newer = URL(fileURLWithPath: "/tmp/recent-newer.webp")
+    memory.remember(ImageEditState(original: image, scale: nil), at: newer)
+    memory.retain(files, since: mark)
+    #expect(memory.count == 11 && memory.state(for: newer) != nil && memory.state(for: files[0].url) == nil)
+    memory.retain(files)
+    #expect(memory.count == 10 && memory.state(for: newer) == nil)
+}
+
+@MainActor @Test func addingCardsListsTheFolderOffTheMainThreadOnceForQueuedRequests() async throws {
+    let dir = try recentDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let image = try recentImage(), controller = recentController()
+    defer { closeRecentCards(controller) }
+    let calls = ListingCalls()
+    controller.listCaptures = { url in
+        calls.record(url)
+        return try RecentCaptureStore.files(in: url)
+    }
+    var urls: [URL] = []
+    for second in 0..<12 {
+        let artifact = try recentArtifact(image, in: dir, seconds: Double(second))
+        controller.add(artifact, image: image, copied: false, seconds: 5, screen: nil)
+        urls.append(artifact.url)
+    }
+    // 列挙を待たずに覚える。
+    #expect(controller.recentImages.count == 12 && controller.recentImages.state(for: urls[11]) != nil)
+    // 列挙はメインアクターが空くまで始まらないので、続けて足した分は1回にまとまる。
+    await settleRecentMemory(controller)
+    #expect(calls.directories == [dir.standardizedFileURL] && !calls.onMain)
+    #expect(controller.recentImages.count == 10 && controller.recentImages.state(for: urls[0]) == nil
+        && controller.recentImages.state(for: urls[1]) == nil && controller.recentImages.state(for: urls[11]) != nil)
+}
+
+@MainActor @Test func cardAddedDuringListingIsListedAgainAndKeptUntilThen() async throws {
+    let dir = try recentDirectory(), other = try recentDirectory()
+    defer { try? FileManager.default.removeItem(at: dir); try? FileManager.default.removeItem(at: other) }
+    let image = try recentImage(), controller = recentController()
+    defer { closeRecentCards(controller) }
+    let calls = ListingCalls(), gate = DispatchSemaphore(value: 0)
+    // 途中で試験が抜けても、列挙を待たせたままにしない。
+    defer { gate.signal() }
+    controller.listCaptures = { url in
+        calls.record(url)
+        if calls.directories.count == 1 { gate.wait() }
+        return try RecentCaptureStore.files(in: url)
+    }
+    let first = try recentArtifact(image, in: dir)
+    controller.add(first, image: image, copied: false, seconds: 5, screen: nil)
+    for _ in 0..<1000 where calls.directories.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+    #expect(calls.directories.count == 1)
+    // 最初の列挙が始まった後に、別のフォルダへ保存したカードを足す。
+    let second = try recentArtifact(image, in: other, seconds: 1)
+    controller.add(second, image: image, copied: false, seconds: 5, screen: nil)
+    gate.signal()
+    await settleRecentMemory(controller)
+    #expect(calls.directories == [dir.standardizedFileURL, other.standardizedFileURL])
+    // 最初の結果に載らなかった画像も、自分のフォルダの列挙までは記憶に残る。
+    #expect(controller.recentImages.count == 1 && controller.recentImages.state(for: second.url) != nil)
+}
+
+@MainActor @Test func failedListingKeepsOnlyTheLastTenRememberedImages() async throws {
+    let dir = try recentDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let image = try recentImage(), controller = recentController()
+    defer { closeRecentCards(controller) }
+    controller.listCaptures = { _ in throw CocoaError(.fileReadNoPermission) }
+    var urls: [URL] = []
+    for second in 0..<12 {
+        let artifact = try recentArtifact(image, in: dir, seconds: Double(second))
+        controller.add(artifact, image: image, copied: false, seconds: 5, screen: nil)
+        urls.append(artifact.url)
+    }
+    await settleRecentMemory(controller)
+    #expect(controller.recentImages.count == 10 && controller.recentImages.state(for: urls[1]) == nil
+        && controller.recentImages.state(for: urls[2]) != nil)
+}
+
+@MainActor @Test func listingIgnoresFilesDeletedBeforeItsResultArrives() async throws {
+    let dir = try recentDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let image = try recentImage(), controller = recentController()
+    defer { closeRecentCards(controller) }
+    // 列挙した時点では在り、結果が届く前に消えた新しいファイルを、最新10件より多く足す。
+    let gone = (0..<11).map {
+        RecentCaptureFile(url: dir.appendingPathComponent("gone-\($0).webp"), date: Date(timeIntervalSince1970: Double(100 + $0)))
+    }
+    controller.listCaptures = { url in try RecentCaptureStore.files(in: url) + gone }
+    var urls: [URL] = []
+    for second in 0..<10 {
+        let artifact = try recentArtifact(image, in: dir, seconds: Double(second))
+        controller.add(artifact, image: image, copied: false, seconds: 5, screen: nil)
+        urls.append(artifact.url)
+    }
+    await settleRecentMemory(controller)
+    #expect(controller.recentImages.count == 10 && controller.recentImages.state(for: urls[0]) != nil)
+    // 読めなくなった扱いのnilではなく、消えたファイルだけを飛ばした10件で絞っている。
+    let newest = try #require(RecentCaptureStore.newestExisting(RecentCaptureStore.files(in: dir) + gone))
+    #expect(Set(newest.map(\.url)) == Set(urls.map(\.standardizedFileURL)))
+}
+
+@MainActor @Test func listingWhoseFilesAllVanishedKeepsTheMemory() async throws {
+    let dir = try recentDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let image = try recentImage(), controller = recentController()
+    defer { closeRecentCards(controller) }
+    // 列挙した後にフォルダを読めなくなると、どのファイルも残っていないように見える。
+    let vanished = (0..<12).map {
+        RecentCaptureFile(url: dir.appendingPathComponent("vanished-\($0).webp"), date: Date(timeIntervalSince1970: Double(100 + $0)))
+    }
+    controller.listCaptures = { _ in vanished }
+    var urls: [URL] = []
+    for second in 0..<3 {
+        let artifact = try recentArtifact(image, in: dir, seconds: Double(second))
+        controller.add(artifact, image: image, copied: false, seconds: 5, screen: nil)
+        urls.append(artifact.url)
+    }
+    await settleRecentMemory(controller)
+    #expect(controller.recentImages.count == 3 && urls.allSatisfy { controller.recentImages.state(for: $0) != nil })
+    #expect(RecentCaptureStore.newestExisting(vanished) == nil && RecentCaptureStore.newestExisting([]) == [])
+    // 確かめている途中で保存フォルダごと見えなくなっても、残りのファイルが消えたとはみなさない。
+    let unmounted = RecentCaptureFile(url: dir.appendingPathComponent("unmounted/old.webp"), date: Date(timeIntervalSince1970: 0))
+    #expect(RecentCaptureStore.newestExisting(try RecentCaptureStore.files(in: dir) + [unmounted]) == nil)
+}
+
+@MainActor @Test func failedListingDefersToTheListingRequestedAfterIt() async throws {
+    let dir = try recentDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let image = try recentImage(), controller = recentController()
+    defer { closeRecentCards(controller) }
+    let calls = ListingCalls(), gate = DispatchSemaphore(value: 0)
+    defer { gate.signal() }
+    controller.listCaptures = { url in
+        calls.record(url)
+        guard calls.directories.count > 1 else { gate.wait(); throw CocoaError(.fileReadNoPermission) }
+        return try RecentCaptureStore.files(in: url)
+    }
+    var urls: [URL] = []
+    for second in 1...10 {
+        let artifact = try recentArtifact(image, in: dir, seconds: Double(second))
+        controller.add(artifact, image: image, copied: false, seconds: 5, screen: nil)
+        urls.append(artifact.url)
+    }
+    for _ in 0..<1000 where calls.directories.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+    // 最初の列挙が失敗する前に、最近10件より古い画像を開き直す。
+    let old = try recentArtifact(image, in: dir)
+    controller.add(old, image: image, copied: false, seconds: 5, screen: nil)
+    gate.signal()
+    await settleRecentMemory(controller)
+    #expect(calls.directories.count == 2)
+    #expect(controller.recentImages.count == 10 && controller.recentImages.state(for: old.url) == nil
+        && controller.recentImages.state(for: urls[0]) != nil)
+}
+
+private final class ListingCalls: @unchecked Sendable {
+    private let lock = NSLock()
+    private var urls: [URL] = [], main = false
+    func record(_ url: URL) { lock.withLock { urls.append(url.standardizedFileURL); main = main || Thread.isMainThread } }
+    var directories: [URL] { lock.withLock { urls } }
+    var onMain: Bool { lock.withLock { main } }
 }
 
 @MainActor @Test func cardEditsWithCaptureScaleAndFallsBackToOneForFilesFromDisk() async throws {

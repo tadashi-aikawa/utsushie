@@ -129,8 +129,12 @@ final class CaptureLibraryController: NSWindowController, NSWindowDelegate, NSCo
     func reload() async {
         guard !isTrashing else { return }
         generation += 1; let token = generation; let directory = directory()
+        let mark = thumbnails.recentImages.mark
         do {
-            let result = try await Task.detached(priority: .userInitiated) { try RecentCaptureStore.files(in: directory) }.value
+            let (result, newest) = try await Task.detached(priority: .userInitiated) {
+                let files = try RecentCaptureStore.files(in: directory)
+                return (files, RecentCaptureStore.newestExisting(files))
+            }.value
             guard !Task.isCancelled, token == generation else { return }
             files = result; sections = CaptureLibrary.sections(result)
             layout.headerReferenceSize = sections.isEmpty ? .zero : CGSize(width: 0, height: 42)
@@ -139,7 +143,7 @@ final class CaptureLibraryController: NSWindowController, NSWindowDelegate, NSCo
                 for (item, file) in day.files.enumerated() { positions[file.url] = IndexPath(item: item, section: section) }
             }
             let oldSelection = selection
-            selection.reconcile(result); thumbnails.pruneMemory(to: result)
+            selection.reconcile(result); if let newest { thumbnails.pruneMemory(to: newest, since: mark) }
             if selection != oldSelection { cancelDelete(.selectionChange) }
             statuses = statuses.filter { positions[$0.key] != nil }
             pathLabel.stringValue = directory.path; pathLabel.toolTip = directory.path

@@ -30,6 +30,10 @@ final class ThumbnailController {
     var trashFiles: @Sendable ([URL]) -> CaptureLibraryTrashResult = { CaptureLibraryFileActions.trash($0) }
     var reportTrashFailure: (ThumbnailCard) -> Void = { $0.showTrashFailure() }
     private(set) var trashTask: Task<Void, Never>?
+    /// 最新10件の記憶を保存フォルダの列挙で絞る作業。試験はこれを待つ。
+    private(set) var memoryTask: Task<Void, Never>?
+    private var memoryDirectory: URL?
+    var listCaptures: @Sendable (URL) throws -> [RecentCaptureFile] = { try RecentCaptureStore.files(in: $0) }
     let pins = ImagePinController()
     /// 浮かべる画像の読み込みや表示に失敗した。
     var onPinFailure: ((Error) -> Void)?
@@ -60,10 +64,8 @@ final class ThumbnailController {
             guard let self, let card else { return }
             for still in stills {
                 if card.libraryEditing {
-                    let state = ImageEditState(original: still.image, scale: still.artifact.pixelScale)
-                    if let files = try? RecentCaptureStore.files(in: still.artifact.url.deletingLastPathComponent()) {
-                        recentImages.remember(state, at: still.artifact.url, among: files)
-                    }
+                    recentImages.remember(ImageEditState(original: still.image, scale: still.artifact.pixelScale), at: still.artifact.url)
+                    refreshMemory(in: still.artifact.url.deletingLastPathComponent())
                 } else { self.add(still.artifact, image: still.image, copied: copied, seconds: seconds, screen: card.screen) }
             }
             if !stills.isEmpty { onArtifactsChange?() }
@@ -180,7 +182,7 @@ final class ThumbnailController {
         try await pins.pin(url: url, scale: artifact?.pixelScale ?? recentImages.state(for: url)?.history.document.scale,
                            anchor: artifact?.captureFrame, screen: screen)
     }
-    func pruneMemory(to files: [RecentCaptureFile]) { recentImages.retain(files) }
+    func pruneMemory(to files: [RecentCaptureFile], since mark: Int? = nil) { recentImages.retain(files, since: mark) }
     /// 開いている編集画面。ファイルへ書く作業はカードの寿命と切り離して`backgroundWork`で数える。
     var hasEditorOpen: Bool { !editingCards.isEmpty }
     func isRemoving(_ url: URL) -> Bool { removingURLs.contains(url.standardizedFileURL) }
@@ -223,11 +225,33 @@ final class ThumbnailController {
         recentImages.remove(normalized)
     }
     private func rememberImage(_ card: ThumbnailCard) {
-        if let files = try? RecentCaptureStore.files(in: card.artifact.url.deletingLastPathComponent()) {
-            if let state = card.imageState { recentImages.remember(state, at: card.artifact.url, among: files) }
-            else { pruneMemory(to: files) }
-        }
+        if let state = card.imageState { recentImages.remember(state, at: card.artifact.url) }
+        refreshMemory(in: card.artifact.url.deletingLastPathComponent())
         onArtifactsChange?()
+    }
+    /// 保存フォルダの列挙は件数に比例して長くなるので、メインスレッドの外で行う。
+    /// 列挙中に頼まれた分は、終わってから最後に頼まれたフォルダを1回だけ列挙し直す。
+    private func refreshMemory(in directory: URL) {
+        memoryDirectory = directory
+        guard memoryTask == nil else { return }
+        memoryTask = Task { [self] in
+            while let directory = memoryDirectory {
+                memoryDirectory = nil
+                let mark = recentImages.mark, list = listCaptures
+                // 全件の並べ替えと残っているかの確認もメインスレッドの外で済ませ、10件だけを持ち帰る。
+                let newest = await Task.detached(priority: .utility) {
+                    (try? list(directory)).flatMap { RecentCaptureStore.newestExisting($0) }
+                }.value
+                if let newest {
+                    pruneMemory(to: newest, since: mark)
+                } else if memoryDirectory == nil {
+                    // 列挙できなければ10件に絞れないので、覚えた順に新しい10件だけを残し、記憶を増やし続けない。
+                    // 後に頼まれた列挙があれば、そちらの結果で絞る。
+                    recentImages.limitToLastRemembered()
+                }
+            }
+            memoryTask = nil
+        }
     }
     @discardableResult
     func restore(_ url: URL, seconds: Double, screen: NSScreen?) async throws -> UUID {
