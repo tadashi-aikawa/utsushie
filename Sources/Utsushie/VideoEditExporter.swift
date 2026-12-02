@@ -1,6 +1,7 @@
 @preconcurrency import AVFoundation
 @preconcurrency import CoreMedia
 import CoreImage
+import os
 import UtsushieCore
 
 enum VideoEditExporter {
@@ -301,23 +302,35 @@ enum VideoEditMedia {
     static func frameTimes(url: URL) async throws -> [Double] {
         let asset = AVURLAsset(url: url)
         guard let track = try await asset.loadTracks(withMediaType: .video).first else { return [] }
-        let task = Task.detached(priority: .userInitiated) {
-            let reader = try AVAssetReader(asset: asset)
-            // 圧縮サンプルのPTSはBフレームの遅延とMP4のedit listを含む。
-            // デコード後のPTSはAVPlayer/ImageGeneratorと同じ元録画の時刻になる。
-            let output = AVAssetReaderTrackOutput(track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
-            output.alwaysCopiesSampleData = false
-            reader.add(output)
-            guard reader.startReading() else { throw reader.error ?? CaptureError.unavailable("コマの時刻を読めません") }
-            defer { if reader.status == .reading { reader.cancelReading() } }
-            var times: [Double] = []
-            while let sample = output.copyNextSampleBuffer() {
-                try Task.checkCancellation()
-                times.append(sample.presentationTimeStamp.seconds)
+        let cancelled = OSAllocatedUnfairLock(initialState: false)
+        // 同期のcopyNextSampleBufferは、専用のキューで回す。Swiftの協調スレッドと`DispatchQueue.global()`では回さない。
+        // 実測: 12コアで協調スレッドを12本、同期のデコードで塞ぐと0コマのまま止まり、11本なら進んだ。
+        // 実測: 11本を同期の待ちで塞ぎ、残る1本でデコードしても止まった。専用のキューから11本を解くと戻り、`DispatchQueue.global()`からは解く処理自体が走らなかった。
+        // 見立て: 協調スレッドと`DispatchQueue.global()`はコア数を上限とする同じ枠で回り、CoreMediaのデコードの内部処理もその枠を要る。
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                DispatchQueue(label: "com.tadashi-aikawa.utsushie.frame-times", qos: .userInitiated).async {
+                    continuation.resume(with: Result { try readFrameTimes(asset: asset, track: track, cancelled: cancelled) })
+                }
             }
-            guard reader.status == .completed else { throw reader.error ?? CaptureError.unavailable("コマの時刻を読めません") }
-            return Array(Set(times.filter(\.isFinite))).sorted()
+        } onCancel: { cancelled.withLock { $0 = true } }
+    }
+
+    private static func readFrameTimes(asset: AVURLAsset, track: AVAssetTrack, cancelled: OSAllocatedUnfairLock<Bool>) throws -> [Double] {
+        let reader = try AVAssetReader(asset: asset)
+        // 圧縮サンプルのPTSはBフレームの遅延とMP4のedit listを含む。
+        // デコード後のPTSはAVPlayer/ImageGeneratorと同じ元録画の時刻になる。
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+        output.alwaysCopiesSampleData = false
+        reader.add(output)
+        guard reader.startReading() else { throw reader.error ?? CaptureError.unavailable("コマの時刻を読めません") }
+        defer { if reader.status == .reading { reader.cancelReading() } }
+        var times: [Double] = []
+        while let sample = output.copyNextSampleBuffer() {
+            if cancelled.withLock({ $0 }) { throw CancellationError() }
+            times.append(sample.presentationTimeStamp.seconds)
         }
-        return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+        guard reader.status == .completed else { throw reader.error ?? CaptureError.unavailable("コマの時刻を読めません") }
+        return Array(Set(times.filter(\.isFinite))).sorted()
     }
 }

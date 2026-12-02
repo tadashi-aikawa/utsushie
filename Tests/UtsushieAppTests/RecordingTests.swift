@@ -2,6 +2,7 @@
 @preconcurrency import CoreMedia
 import ScreenCaptureKit
 import ImageIO
+import os
 import Testing
 import VideoToolbox
 import UtsushieCore
@@ -10,6 +11,17 @@ import UtsushieObjC
 
 // サンプルは作成後に変更しない。SCStream同様、保持してwriterの専用キューへ渡す。
 private struct ImmutableSample: @unchecked Sendable { let buffer: CMSampleBuffer }
+
+/// 同期のcopyNextSampleBufferは、専用のキューで回す。並列の試験が協調スレッドをすべて塞ぐと、デコード自体が進まず全件が止まるため。
+/// `DispatchQueue.global()`も使わない。今回の観測では、協調スレッドを塞ぐとそちらの処理も走らなかった。
+/// `#expect`は試験のタスクの外では帰属しないので、中では使わず値を返す。
+func readingOffCooperativePool<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
+    try await withCheckedThrowingContinuation { continuation in
+        DispatchQueue(label: "com.tadashi-aikawa.utsushie.tests.reader", qos: .userInitiated).async {
+            continuation.resume(with: Result { try body() })
+        }
+    }
+}
 
 private func sample(time: Double, status: SCFrameStatus = .complete, gray: UInt8 = 255, width: Int = 64, height: Int = 48,
                     noise: Bool = false) throws -> ImmutableSample {
@@ -106,7 +118,7 @@ private func encoderSupportsQuality() -> Bool {
     return properties[kVTCompressionPropertyKey_Quality as String] != nil
 }
 
-@Test func compactInputFallsBackToStandardWhenCreationIsRejectedAfterCanApply() throws {
+@Test func compactInputFallsBackToStandardWhenCreationIsRejectedAfterCanApply() async throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -120,20 +132,17 @@ private func encoderSupportsQuality() -> Bool {
     #expect(tried == 1)
     #expect(!usesQuality(input))
     #expect((input.outputSettings?[AVVideoCompressionPropertiesKey] as? [String: Any])?[AVVideoAverageBitRateKey] as? Int == 500_000)
-    // 大の入力で最後まで書ける。
+    // 大の入力で最後まで書ける。同期の待ちで協調スレッドを塞がないよう、ほかの録画の試験と同じくawaitで待つ。
     input.expectsMediaDataInRealTime = false; writer.add(input)
     try #require(writer.startWriting()); writer.startSession(atSourceTime: .zero)
     for index in 0..<3 {
         while !input.isReadyForMoreMediaData {
             if writer.status == .failed { throw try #require(writer.error) }
-            Thread.sleep(forTimeInterval: 0.001)
+            try await Task.sleep(for: .milliseconds(1))
         }
         #expect(input.append(try sample(time: Double(index) / 30, width: 320, height: 240).buffer))
     }
-    input.markAsFinished()
-    let finished = DispatchSemaphore(value: 0)
-    writer.finishWriting { finished.signal() }
-    finished.wait()
+    input.markAsFinished(); await writer.finishWriting()
     #expect(writer.status == .completed)
 }
 
@@ -194,15 +203,18 @@ private func encoderSupportsQuality() -> Bool {
             #expect(writer.status == .completed)
             let bytes = try #require(try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int)
             let asset = AVURLAsset(url: url)
-            let reader = try AVAssetReader(asset: asset)
-            let output = AVAssetReaderTrackOutput(track: try #require(try await asset.loadTracks(withMediaType: .video).first),
-                                                  outputSettings: nil)
-            reader.add(output); reader.startReading()
-            var keyFrames = 0
-            while let buffer = output.copyNextSampleBuffer() {
-                guard CMSampleBufferGetNumSamples(buffer) > 0 else { continue }
-                let attachments = CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: false) as? [[CFString: Any]]
-                if !(attachments?.first?[kCMSampleAttachmentKey_NotSync] as? Bool ?? false) { keyFrames += 1 }
+            let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
+            let keyFrames = try await readingOffCooperativePool {
+                let reader = try AVAssetReader(asset: asset)
+                let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+                reader.add(output); reader.startReading()
+                var keyFrames = 0
+                while let buffer = output.copyNextSampleBuffer() {
+                    guard CMSampleBufferGetNumSamples(buffer) > 0 else { continue }
+                    let attachments = CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: false) as? [[CFString: Any]]
+                    if !(attachments?.first?[kCMSampleAttachmentKey_NotSync] as? Bool ?? false) { keyFrames += 1 }
+                }
+                return keyFrames
             }
             results[compression] = (bytes, keyFrames)
         }
@@ -258,6 +270,62 @@ private func editableVideo(in directory: URL, width: Int = 64, height: Int = 48)
         try await Task.sleep(for: .milliseconds(100))
     }
     return try await writer.finish(hostTime: 1003.6)
+}
+
+/// 協調スレッドを同期の待ちで塞ぐ。
+private final class CooperativeThreadBlockers: Sendable {
+    let count: Int
+    /// 期限までに`count`本すべてが塞ぐ側に入ったか。入らなければ確かめる前提が崩れている。
+    let allStarted: Bool
+    private let gate: DispatchSemaphore
+    private let released: OSAllocatedUnfairLock<Bool>
+
+    /// `count`本を塞ぎ、出揃うまで合わせて最大5秒待つ。
+    /// `timeout`秒たっても解かれていなければ、専用のキューから解く。止まっても後の試験を巻き込まないため。
+    /// 解く時刻は塞ぐ前に決め、出揃うのを待つ間に止まっても解けるようにする。
+    /// `DispatchQueue.global()`は使わない。今回の観測では、協調スレッドを塞ぐとそちらの処理も走らなかった。
+    init(count: Int, timeout: Double) {
+        let started = DispatchSemaphore(value: 0), gate = DispatchSemaphore(value: 0)
+        let released = OSAllocatedUnfairLock(initialState: false)
+        let deadline = DispatchTime.now() + 5
+        DispatchQueue(label: "com.tadashi-aikawa.utsushie.tests.release").asyncAfter(deadline: .now() + timeout) {
+            Self.release(released: released, gate: gate, count: count)
+        }
+        for _ in 0..<count {
+            Task.detached(priority: .userInitiated) { started.signal(); Self.hold(gate) }
+        }
+        self.count = count; self.gate = gate; self.released = released
+        allStarted = (0..<count).allSatisfy { _ in started.wait(timeout: deadline) == .success }
+    }
+    /// 同期で待つ。asyncの文脈からは`wait`を直接呼べないため、同期の関数に包む。
+    private static func hold(_ gate: DispatchSemaphore) { gate.wait() }
+    private static func release(released: OSAllocatedUnfairLock<Bool>, gate: DispatchSemaphore, count: Int) {
+        guard released.withLock({ let was = $0; $0 = true; return !was }) else { return }
+        for _ in 0..<count { gate.signal() }
+    }
+    var timedOut: Bool { released.withLock { $0 } }
+    func release() { Self.release(released: released, gate: gate, count: count) }
+}
+
+/// 協調スレッドが1本しか空いていなくても、コマの時刻を読み終える。
+/// 同期のcopyNextSampleBufferで最後の1本を塞ぐと、デコード自体が進まず止まるため。
+/// 塞ぐ間はほかの試験も止まり、ほかの試験が使う分で枠が埋まると確かめられないので、明示したときだけ1件で走らせる。
+/// 協調スレッドの上限がコア数と同じ環境を前提にする。上限のほうが大きいと空きが残り、直す前の実装でも通る。
+/// 実行: `UTSUSHIE_BLOCK_COOPERATIVE_THREADS=1 swift test --filter frameTimesFinishWithOnlyOneCooperativeThreadLeft`
+@Test(.enabled(if: ProcessInfo.processInfo.environment["UTSUSHIE_BLOCK_COOPERATIVE_THREADS"] == "1"))
+func frameTimesFinishWithOnlyOneCooperativeThreadLeft() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let video = try await editableVideo(in: dir)
+    let blockers = CooperativeThreadBlockers(count: ProcessInfo.processInfo.activeProcessorCount - 1, timeout: 10)
+    defer { blockers.release() }
+    // 塞ぎきれないと、直す前の実装でも通ってしまう。
+    try #require(blockers.allStarted, "協調スレッドを塞ぎきれませんでした")
+    let times = try await VideoEditMedia.frameTimes(url: video.temporaryURL)
+    #expect(!blockers.timedOut, "協調スレッドを解くまで読み終えませんでした")
+    // 4コマと、止めた時刻まで保つために複製した最後のコマ。
+    #expect(times.count == 5)
 }
 
 @Test func fastForwardExportRetimesVFRAndBurnsBadgeOnlyIntoAcceleratedFrames() async throws {
@@ -462,15 +530,19 @@ private func green(_ image: CGImage, x: Int, y: Int) throws -> Int {
 private func decodedPresentationTimes(_ url: URL) async throws -> [Int64] {
     let asset = AVURLAsset(url: url)
     let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
-    let reader = try AVAssetReader(asset: asset)
-    let output = AVAssetReaderTrackOutput(track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
-    reader.add(output)
-    #expect(reader.startReading())
-    var times: [Int64] = []
-    while let sample = output.copyNextSampleBuffer() {
-        times.append(CMTimeConvertScale(sample.presentationTimeStamp, timescale: 60000, method: .roundHalfAwayFromZero).value)
+    let (started, times, status) = try await readingOffCooperativePool {
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+        reader.add(output)
+        let started = reader.startReading()
+        var times: [Int64] = []
+        while let sample = output.copyNextSampleBuffer() {
+            times.append(CMTimeConvertScale(sample.presentationTimeStamp, timescale: 60000, method: .roundHalfAwayFromZero).value)
+        }
+        return (started, times, reader.status)
     }
-    #expect(reader.status == .completed)
+    #expect(started)
+    #expect(status == .completed)
     return times
 }
 

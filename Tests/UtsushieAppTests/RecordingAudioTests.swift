@@ -73,18 +73,25 @@ private struct Loudness {
         let asset = AVURLAsset(url: url)
         let audio = try await asset.loadTracks(withMediaType: .audio)
         tracks = audio.count
-        let reader = try AVAssetReader(asset: asset)
-        let output = AVAssetReaderAudioMixOutput(audioTracks: audio, audioSettings: VideoEncoding.pcmSettings)
-        reader.add(output)
-        #expect(reader.startReading())
-        var samples: [Float] = []
-        while let buffer = output.copyNextSampleBuffer() {
-            let block = try #require(CMSampleBufferGetDataBuffer(buffer))
-            var data = Data(count: CMBlockBufferGetDataLength(block))
-            data.withUnsafeMutableBytes { _ = CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: $0.count, destination: $0.baseAddress!) }
-            samples.append(contentsOf: data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) })
+        let (started, samples, blocks, status) = try await readingOffCooperativePool {
+            let reader = try AVAssetReader(asset: asset)
+            let output = AVAssetReaderAudioMixOutput(audioTracks: audio, audioSettings: VideoEncoding.pcmSettings)
+            reader.add(output)
+            let started = reader.startReading()
+            var samples: [Float] = []
+            var blocks = true
+            while let buffer = output.copyNextSampleBuffer() {
+                guard let block = CMSampleBufferGetDataBuffer(buffer) else { blocks = false; break }
+                var data = Data(count: CMBlockBufferGetDataLength(block))
+                data.withUnsafeMutableBytes { _ = CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: $0.count, destination: $0.baseAddress!) }
+                samples.append(contentsOf: data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) })
+            }
+            return (started, samples, blocks, reader.status)
         }
-        #expect(reader.status == .completed)
+        #expect(started)
+        // 欠けた音で後の音量の判定へ進まない。
+        try #require(blocks)
+        #expect(status == .completed)
         self.samples = samples
     }
     var duration: Double { Double(samples.count / 2) / 48_000 }

@@ -495,7 +495,9 @@ final class VideoEditorController: NSObject, NSWindowDelegate {
                 player.volume = 0; incomingReady = false
                 let resumeAt = transition.range.end - audio.incoming
                 Task { [weak self] in
-                    guard let self else { return }
+                    // シークを出す直前に、演出中かを確かめる。走り出す前に取り消されていたら、利用者のシークを上書きしない。
+                    // 限界: その間に次の演出が始まっていると通る。演出ごとの照合はしていない。
+                    guard let self, transitioning else { return }
                     let seeked = await player.seek(to: VideoExportTiming.time(resumeAt), toleranceBefore: .zero, toleranceAfter: .zero)
                     if seeked, transitioning { incomingReady = true }
                 }
@@ -518,6 +520,8 @@ final class VideoEditorController: NSObject, NSWindowDelegate {
                     timeline.position = position
                     try await Task.sleep(for: .milliseconds(16))
                 }
+                // 眠りが明けた後で取り消されると、経過で抜けたループは取り消しを見ない。シークを上書きして再生し直さないため。
+                try Task.checkCancellation()
                 outgoingAudio.pause(); player.volume = 1
                 preview.transitionProgress(1, kind: transition.kind)
                 showZoom(1)
@@ -528,6 +532,7 @@ final class VideoEditorController: NSObject, NSWindowDelegate {
                       CACurrentMediaTime() - waitStarted < 0.3 {
                     try await Task.sleep(for: .milliseconds(4))
                 }
+                try Task.checkCancellation()
                 transitionTask = nil; transitioning = false
                 transitionPreviewProgress = nil; refreshZoom()
                 if incomingStarted {
