@@ -1,33 +1,39 @@
 @preconcurrency import AVFoundation
+import OSLog
 import VideoToolbox
 import UtsushieCore
+import UtsushieObjC
 
 enum VideoEncoding {
     /// 小の画質。画面録画の実測で、大に比べて0.65は約1/5、0.75は約1/3の容量だった。
     static let compactQuality = 0.7
     /// 小のキーフレーム間隔(秒)。長いほど小さいが、編集画面のコマ取得とシークが遅くなる。
     static let compactKeyFrameSeconds = 10
-    /// AVVideoQualityKeyのH.264での扱いは公開仕様にないため、エンコーダーがVideoToolboxの画質の指定を受け付けるかを確かめる。
-    static let supportsQuality: Bool = {
-        var session: VTCompressionSession?
-        guard VTCompressionSessionCreate(allocator: nil, width: 640, height: 360, codecType: kCMVideoCodecType_H264,
-                                         encoderSpecification: nil, imageBufferAttributes: nil, compressedDataAllocator: nil,
-                                         outputCallback: nil, refcon: nil, compressionSessionOut: &session) == noErr,
-              let session else { return false }
-        defer { VTCompressionSessionInvalidate(session) }
-        var supported: CFDictionary?
-        guard VTSessionCopySupportedPropertyDictionary(session, supportedPropertyDictionaryOut: &supported) == noErr,
-              let properties = supported as? [String: Any] else { return false }
-        return properties[kVTCompressionPropertyKey_Quality as String] != nil
-    }()
+    private static let log = Logger(subsystem: "com.tadashi-aikawa.utsushie", category: "Recording")
 
+    /// 映像の入力を作る。小の設定をその時点のエンコーダーが受け付けなければ、大の設定で作る。
+    /// ハードウェアのエンコーダーは同時に使えるセッションに全プロセスで上限があり、M4 Pro・macOS 26.7.3の実測では32だった。
+    /// 埋まると画質一定の指定を持たないソフトウェアのエンコーダーで確かめられる。
+    /// 作った後に埋まっても書き出しは続くので、確かめるのは作る時だけでよい。
+    /// - Parameter make: 小の入力の作成。拒まれたらnil。試験でcanApplyの後に埋まった場合を再現するために差し替える。
+    static func videoInput(for writer: AVAssetWriter, width: Int, height: Int, fps: Int, compression: VideoCompression,
+                           make: ([String: Any]) -> AVAssetWriterInput? = UTSMakeVideoWriterInput) -> AVAssetWriterInput {
+        if compression == .compact {
+            let compact = settings(width: width, height: height, fps: fps, compression: .compact)
+            // canApplyで確かめてから作るまでの間に埋まることもあるため、作成の例外も受ける。
+            if writer.canApply(outputSettings: compact, forMediaType: .video), let input = make(compact) { return input }
+            log.notice("エンコーダーが画質一定の指定を受け付けないため、容量の大の設定で書きます")
+        }
+        return AVAssetWriterInput(mediaType: .video, outputSettings: settings(width: width, height: height, fps: fps, compression: .standard))
+    }
+
+    /// 出力設定そのもの。エンコーダーが受け付けるかは確かめないので、入力はvideoInputで作る。
     static func settings(width: Int, height: Int, fps: Int, compression: VideoCompression) -> [String: Any] {
         var properties: [String: Any] = [AVVideoExpectedSourceFrameRateKey: fps, AVVideoProfileLevelKey: AVVideoProfileLevelH264MainAutoLevel]
-        // 画質を指定できないエンコーダーでは、小も大と同じ設定で書く。
-        switch supportsQuality ? compression : .standard {
+        switch compression {
         case .compact:
             // 画面録画の実測では、平均ビットレートの指定より画質一定のほうが静止した画面を小さく書けた。
-            // supportsQualityで確かめたVideoToolboxのキーをそのまま渡す。AVVideoQualityKeyも同じ文字列。
+            // AVVideoQualityKeyのH.264での扱いは公開仕様にないため、VideoToolboxのキーを渡す。AVVideoQualityKeyも同じ文字列。
             properties[kVTCompressionPropertyKey_Quality as String] = compactQuality
             properties[AVVideoMaxKeyFrameIntervalKey] = fps * compactKeyFrameSeconds
             // VFRでは静止中のコマが少ないため、コマ数だけでなく秒でも間隔を区切る。

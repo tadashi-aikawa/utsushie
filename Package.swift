@@ -14,8 +14,11 @@ let package = Package(
     ],
     targets: [
         .target(name: "UtsushieCore", dependencies: ["TOMLKit"]),
-        .executableTarget(name: "Utsushie", dependencies: ["UtsushieCore", .product(name: "libwebp", package: "libwebp-Xcode")]),
+        // AVFoundationがNSExceptionで拒む呼び出しを、Swiftへ戻る前に受ける。
+        .target(name: "UtsushieObjC"),
+        .executableTarget(name: "Utsushie", dependencies: ["UtsushieCore", "UtsushieObjC",
+                                                         .product(name: "libwebp", package: "libwebp-Xcode")]),
         .testTarget(name: "UtsushieCoreTests", dependencies: ["UtsushieCore", .product(name: "Testing", package: "swift-testing")]),
-        .testTarget(name: "UtsushieAppTests", dependencies: ["Utsushie", .product(name: "Testing", package: "swift-testing")]),
+        .testTarget(name: "UtsushieAppTests", dependencies: ["Utsushie", "UtsushieObjC", .product(name: "Testing", package: "swift-testing")]),
     ]
 )

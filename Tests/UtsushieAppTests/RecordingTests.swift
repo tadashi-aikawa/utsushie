@@ -5,6 +5,7 @@ import ImageIO
 import Testing
 import VideoToolbox
 import UtsushieCore
+import UtsushieObjC
 @testable import Utsushie
 
 // サンプルは作成後に変更しない。SCStream同様、保持してwriterの専用キューへ渡す。
@@ -75,7 +76,7 @@ private func feed(_ writer: MP4Writer, sample: ImmutableSample, host: Double) as
     #expect(try await asset.load(.isPlayable))
 }
 
-@Test func compressionSettingsUseQualityOnlyWhenEncoderSupportsIt() throws {
+@Test func compressionSettingsSeparateQualityFromBitRate() throws {
     func properties(_ compression: VideoCompression) throws -> NSDictionary {
         let settings = VideoEncoding.settings(width: 320, height: 240, fps: 30, compression: compression)
         return try #require(settings[AVVideoCompressionPropertiesKey] as? [String: Any]) as NSDictionary
@@ -83,58 +84,133 @@ private func feed(_ writer: MP4Writer, sample: ImmutableSample, host: Double) as
     let compact = try properties(.compact), standard = try properties(.standard)
     #expect(standard[AVVideoAverageBitRateKey] as? Int == 500_000 && standard[AVVideoMaxKeyFrameIntervalKey] as? Int == 60)
     #expect(standard[kVTCompressionPropertyKey_Quality as String] == nil)
-    guard VideoEncoding.supportsQuality else {
-        // 画質を指定できないエンコーダーでは、小も大と同じ設定で書く。
-        #expect(compact == standard)
-        return
-    }
     #expect(compact[kVTCompressionPropertyKey_Quality as String] as? Double == VideoEncoding.compactQuality)
     #expect(compact[AVVideoMaxKeyFrameIntervalKey] as? Int == 300 && compact[AVVideoMaxKeyFrameIntervalDurationKey] as? Int == 10)
     #expect(compact[AVVideoAverageBitRateKey] == nil)
 }
 
-@Test func compactCompressionWritesStaticScreenSmallerWithFewerKeyFrames() async throws {
-    // 画質を指定できないエンコーダーでは小と大が同じ設定になり、比べる意味がない。
-    guard VideoEncoding.supportsQuality else { return }
+private func usesQuality(_ input: AVAssetWriterInput) -> Bool {
+    (input.outputSettings?[AVVideoCompressionPropertiesKey] as? [String: Any])?[kVTCompressionPropertyKey_Quality as String] != nil
+}
+
+private func encoderSupportsQuality() -> Bool {
+    var session: VTCompressionSession?
+    guard VTCompressionSessionCreate(allocator: nil, width: 640, height: 360, codecType: kCMVideoCodecType_H264,
+                                     encoderSpecification: nil, imageBufferAttributes: nil, compressedDataAllocator: nil,
+                                     outputCallback: nil, refcon: nil, compressionSessionOut: &session) == noErr,
+          let session else { return false }
+    defer { VTCompressionSessionInvalidate(session) }
+    var supported: CFDictionary?
+    guard VTSessionCopySupportedPropertyDictionary(session, supportedPropertyDictionaryOut: &supported) == noErr,
+          let properties = supported as? [String: Any] else { return false }
+    return properties[kVTCompressionPropertyKey_Quality as String] != nil
+}
+
+@Test func compactInputFallsBackToStandardWhenCreationIsRejectedAfterCanApply() throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: dir) }
-    var results: [VideoCompression: (bytes: Int, keyFrames: Int)] = [:]
-    for compression in [VideoCompression.compact, .standard] {
-        // 録画用Writerは追いつかないコマを落とすため、全コマを受け取るWriterで設定だけを比べる。
-        let url = dir.appendingPathComponent("\(compression).mp4")
-        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
-        let input = AVAssetWriterInput(mediaType: .video,
-                                       outputSettings: VideoEncoding.settings(width: 320, height: 240, fps: 30, compression: compression))
-        input.expectsMediaDataInRealTime = false; writer.add(input)
-        #expect(writer.startWriting()); writer.startSession(atSourceTime: .zero)
-        // 静止した画面を30fpsで4.5秒。大は60コマごとにキーフレームを置く。
-        for index in 0..<135 {
-            while !input.isReadyForMoreMediaData {
-                if writer.status == .failed { throw try #require(writer.error) }
-                try await Task.sleep(for: .milliseconds(1))
-            }
-            #expect(input.append(try sample(time: Double(index) / 30, width: 320, height: 240, noise: true).buffer))
+    let writer = try AVAssetWriter(outputURL: dir.appendingPathComponent("fallback.mp4"), fileType: .mp4)
+    let compact = VideoEncoding.settings(width: 320, height: 240, fps: 30, compression: .compact)
+    // canApplyが通らない環境では、作成まで進まない。
+    guard writer.canApply(outputSettings: compact, forMediaType: .video) else { return }
+    var tried = 0
+    // canApplyの後にエンコーダーが埋まり、作成が拒まれた場合。
+    let input = VideoEncoding.videoInput(for: writer, width: 320, height: 240, fps: 30, compression: .compact) { _ in tried += 1; return nil }
+    #expect(tried == 1)
+    #expect(!usesQuality(input))
+    #expect((input.outputSettings?[AVVideoCompressionPropertiesKey] as? [String: Any])?[AVVideoAverageBitRateKey] as? Int == 500_000)
+    // 大の入力で最後まで書ける。
+    input.expectsMediaDataInRealTime = false; writer.add(input)
+    try #require(writer.startWriting()); writer.startSession(atSourceTime: .zero)
+    for index in 0..<3 {
+        while !input.isReadyForMoreMediaData {
+            if writer.status == .failed { throw try #require(writer.error) }
+            Thread.sleep(forTimeInterval: 0.001)
         }
-        input.markAsFinished(); await writer.finishWriting()
-        #expect(writer.status == .completed)
-        let bytes = try #require(try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int)
-        let asset = AVURLAsset(url: url)
-        let reader = try AVAssetReader(asset: asset)
-        let output = AVAssetReaderTrackOutput(track: try #require(try await asset.loadTracks(withMediaType: .video).first), outputSettings: nil)
-        reader.add(output); reader.startReading()
-        var keyFrames = 0
-        while let buffer = output.copyNextSampleBuffer() {
-            guard CMSampleBufferGetNumSamples(buffer) > 0 else { continue }
-            let attachments = CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: false) as? [[CFString: Any]]
-            if !(attachments?.first?[kCMSampleAttachmentKey_NotSync] as? Bool ?? false) { keyFrames += 1 }
-        }
-        results[compression] = (bytes, keyFrames)
+        #expect(input.append(try sample(time: Double(index) / 30, width: 320, height: 240).buffer))
     }
-    // 最大間隔はエンコーダーの追加のキーフレームを禁じないため、個数と容量は大との大小だけを見る。
-    let compact = try #require(results[.compact]), standard = try #require(results[.standard])
-    #expect(compact.keyFrames < standard.keyFrames)
-    #expect(compact.bytes < standard.bytes)
+    input.markAsFinished()
+    let finished = DispatchSemaphore(value: 0)
+    writer.finishWriting { finished.signal() }
+    finished.wait()
+    #expect(writer.status == .completed)
+}
+
+/// エンコーダーを埋める試験を、エンコーダーを比べる試験と同時に走らせない。
+@Suite(.serialized) struct EncoderCapacityTests {
+    /// ハードウェアのエンコーダーをマシン全体で埋め、ほかのアプリの新しいエンコードにも響くため、明示したときだけ走らせる。
+    /// 実行: `UTSUSHIE_FILL_HARDWARE_ENCODERS=1 swift test --filter EncoderCapacityTests`
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["UTSUSHIE_FILL_HARDWARE_ENCODERS"] == "1"))
+    func compactInputFallsBackToStandardWhileHardwareEncodersAreFull() throws {
+        // 埋まると既定のセッションはソフトウェアのエンコーダーになる。
+        var sessions: [VTCompressionSession] = []
+        defer { sessions.forEach { VTCompressionSessionInvalidate($0) } }
+        let hardware = [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder as String: true] as CFDictionary
+        while sessions.count < 256 {
+            var session: VTCompressionSession?
+            guard VTCompressionSessionCreate(allocator: nil, width: 1920, height: 1080, codecType: kCMVideoCodecType_H264,
+                                             encoderSpecification: hardware, imageBufferAttributes: nil, compressedDataAllocator: nil,
+                                             outputCallback: nil, refcon: nil, compressionSessionOut: &session) == noErr,
+                  let session else { break }
+            VTCompressionSessionPrepareToEncodeFrames(session); sessions.append(session)
+        }
+        // 埋めても画質一定を受け付けるエンコーダーが残る環境では、確かめられない。
+        guard !encoderSupportsQuality() else { return }
+        let compact = VideoEncoding.settings(width: 320, height: 240, fps: 30, compression: .compact)
+        #expect(UTSMakeVideoWriterInput(compact) == nil)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let writer = try AVAssetWriter(outputURL: dir.appendingPathComponent("fallback.mp4"), fileType: .mp4)
+        let input = VideoEncoding.videoInput(for: writer, width: 320, height: 240, fps: 30, compression: .compact)
+        #expect(!usesQuality(input))
+        #expect(writer.canAdd(input))
+    }
+
+    @Test func compactCompressionWritesStaticScreenSmallerWithFewerKeyFrames() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var results: [VideoCompression: (bytes: Int, keyFrames: Int)] = [:]
+        for compression in [VideoCompression.compact, .standard] {
+            // 録画用Writerは追いつかないコマを落とすため、全コマを受け取るWriterで設定だけを比べる。
+            let url = dir.appendingPathComponent("\(compression).mp4")
+            let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+            let input = VideoEncoding.videoInput(for: writer, width: 320, height: 240, fps: 30, compression: compression)
+            // 画質を指定できないエンコーダーでは小と大が同じ設定になり、比べる意味がない。
+            if compression == .compact, !usesQuality(input) { return }
+            input.expectsMediaDataInRealTime = false; writer.add(input)
+            #expect(writer.startWriting()); writer.startSession(atSourceTime: .zero)
+            // 静止した画面を30fpsで4.5秒。大は60コマごとにキーフレームを置く。
+            for index in 0..<135 {
+                while !input.isReadyForMoreMediaData {
+                    if writer.status == .failed { throw try #require(writer.error) }
+                    try await Task.sleep(for: .milliseconds(1))
+                }
+                #expect(input.append(try sample(time: Double(index) / 30, width: 320, height: 240, noise: true).buffer))
+            }
+            input.markAsFinished(); await writer.finishWriting()
+            #expect(writer.status == .completed)
+            let bytes = try #require(try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int)
+            let asset = AVURLAsset(url: url)
+            let reader = try AVAssetReader(asset: asset)
+            let output = AVAssetReaderTrackOutput(track: try #require(try await asset.loadTracks(withMediaType: .video).first),
+                                                  outputSettings: nil)
+            reader.add(output); reader.startReading()
+            var keyFrames = 0
+            while let buffer = output.copyNextSampleBuffer() {
+                guard CMSampleBufferGetNumSamples(buffer) > 0 else { continue }
+                let attachments = CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: false) as? [[CFString: Any]]
+                if !(attachments?.first?[kCMSampleAttachmentKey_NotSync] as? Bool ?? false) { keyFrames += 1 }
+            }
+            results[compression] = (bytes, keyFrames)
+        }
+        // 最大間隔はエンコーダーの追加のキーフレームを禁じないため、個数と容量は大との大小だけを見る。
+        let compact = try #require(results[.compact]), standard = try #require(results[.standard])
+        #expect(compact.keyFrames < standard.keyFrames)
+        #expect(compact.bytes < standard.bytes)
+    }
 }
 
 @Test func incompleteFramesAreIgnoredAndEmptyRecordingIsRemoved() async throws {
@@ -218,7 +294,7 @@ private func editableVideo(in directory: URL, width: Int = 64, height: Int = 48)
     // 録画用Writerのリアルタイム間引きを避け、全コマを確実に用意する。
     let source = dir.appendingPathComponent("dense.mp4")
     let writer = try AVAssetWriter(outputURL: source, fileType: .mp4)
-    let input = AVAssetWriterInput(mediaType: .video, outputSettings: VideoEncoding.settings(width: 64, height: 48, fps: 30, compression: .compact))
+    let input = VideoEncoding.videoInput(for: writer, width: 64, height: 48, fps: 30, compression: .compact)
     input.expectsMediaDataInRealTime = false; writer.add(input)
     #expect(writer.startWriting()); writer.startSession(atSourceTime: .zero)
     for index in 0..<90 {

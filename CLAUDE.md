@@ -35,6 +35,8 @@ UTSUSHIE(写絵)は、画面をWebP画像またはMP4動画で保存し、クリ
   - `UIPresentation.swift`: 範囲選択の寸法表示の配置と文言、共有カードの隅と積み方・ボタンの矩形・状態の文言、録画の表示文言。
   - `ImagePin.swift`: 浮かべた画像の見た目の寸法、撮った範囲への配置と画面への制限、カーソルを固定する拡大縮小、不透明度、×の矩形、出てくる演出の経過秒ごとの見た目。
   - `CaptureImport.swift`: Finderから取り込むファイルの写し方、dpiからの倍率、WebPの寸法の上限、動画のfps、失敗の文言。
+- `Sources/UtsushieObjC/`: AVFoundationがNSExceptionで拒む呼び出しを、Swiftへ戻る前に受けるObjCのレイヤー。
+  - `UtsushieObjC.m`: 映像のAVAssetWriterInputの作成。出力設定を拒まれたらnilを返す。
 - `Sources/Utsushie/`: AppKit・ScreenCaptureKit・ApplicationServicesの実行ターゲット。Swift 6。
   - `Main.swift`: アプリの入口。NSApplicationにAppDelegateを付けて走らせる。
   - `AppDelegate.swift`: メニュー、権限、設定の再読込、撮影から共有までの流れ。
@@ -51,7 +53,7 @@ UTSUSHIE(写絵)は、画面をWebP画像またはMP4動画で保存し、クリ
   - `ScrollCaptureService.swift`: スクロール撮影のSCStream、専用キューでの照合用の明るさの作成と画素の写し、つないだCGImage。
   - `MP4Writer.swift`: 専用キューでcompleteフレームをH.264/MP4へ書く。末尾保持とfinalize。
   - `RecordingAudio.swift`: 音源ごとのAACトラック、無音の穴埋め、2トラックの混ぜ合わせ。
-  - `VideoEncoding.swift`: 録画と編集で共有するH.264の設定。容量の小・大で分ける。
+  - `VideoEncoding.swift`: 録画と編集で共有するH.264の設定と映像の入力。容量の小・大で分け、小を受け付けないエンコーダーでは大で作る。
   - `VideoEditorController.swift`: 動画の編集ウィンドウ、元の縮尺を保つ時間軸、再生と物理キー。
   - `VideoBoundaryPreview.swift`: 境界ドラッグ中の静止画の取得を直列化し、待機中の位置は最新の1件だけ残す。
   - `VideoEditExporter.swift`: Readerの2コマ先読み、VFRの表示時間の交差、Writerへの時刻を詰めた再エンコード。
@@ -104,8 +106,13 @@ UTSUSHIE(写絵)は、画面をWebP画像またはMP4動画で保存し、クリ
   - 小: 既定です。H.264の`kVTCompressionPropertyKey_Quality`による画質一定と、10秒・fps×10コマのキーフレーム間隔です。
     - 理由: 画面録画の実測では、平均ビットレートの指定より画質一定のほうが静止した画面を小さく書けたためです。
     - 実測: 602×504・7.9秒の画面録画で、大の418KBに対し0.65で88KB・0.75で138KBでした。
-    - 確認: `AVVideoQualityKey`のH.264での扱いは公開仕様にありません。`VideoEncoding.supportsQuality`がVideoToolboxのH.264の対応プロパティを一度だけ確かめ、無ければ小も大の設定で書きます。
-      - キー: 確かめたVideoToolboxのキーを圧縮設定へそのまま渡します。`AVVideoQualityKey`と同じ`Quality`の文字列です。
+    - 確認: `AVVideoQualityKey`のH.264での扱いは公開仕様にありません。`VideoEncoding.videoInput`が入力を作るたびに`AVAssetWriter.canApply`で確かめ、拒まれたら大の設定で書きます。
+      - 理由: ハードウェアのエンコーダーは、同時に使えるセッションに全プロセスで上限があります。埋まると既定のセッションは`Quality`を持たないソフトウェアのエンコーダーになり、`AVAssetWriterInput`が`NSInvalidArgumentException`で拒み、Swiftからは受けられずに落ちるためです。
+        - 実測: M4 Pro・macOS 26.7.3では32セッションでした。別のプロセスが埋めても同じく拒まれました。入力を作った後に埋まった場合は、書き出しまで完了しました。
+      - 試験: 実際に埋める試験はマシン全体のエンコーダーを使い切るので、`UTSUSHIE_FILL_HARDWARE_ENCODERS=1`のときだけ走らせます。通常は`videoInput`の`make`を差し替えて、確かめた後に拒まれた場合を試します。
+      - 例外: 確かめてから作るまでに埋まる場合に備え、作成はObjCの`UTSMakeVideoWriterInput`で例外を受け、nilなら大で作ります。
+      - 直接作らない: 映像の`AVAssetWriterInput`を`VideoEncoding.settings`の小から直接作りません。
+      - キー: VideoToolboxのキーを圧縮設定へそのまま渡します。`AVVideoQualityKey`と同じ`Quality`の文字列です。
     - 間隔: VFRでは静止中のコマが少ないので、コマ数と秒の両方で区切ります。
     - 代償: ゼロ許容誤差のコマ取得は直前のキーフレームから復号します。2x全画面の実測では、平均64msから約125ms、最悪96msから約300msへ延びました。
   - 大: 従来の平均ビットレート`幅×高さ×fps×0.12`とfps×2コマのキーフレーム間隔です。秒では区切らないため、VFRの静止中は2秒より長くなります。

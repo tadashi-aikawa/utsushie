@@ -36,8 +36,7 @@ final class MP4Writer: @unchecked Sendable {
         self.url = url; self.width = width; self.height = height; self.fps = fps; self.onFailure = onFailure
         writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
         writer.shouldOptimizeForNetworkUse = true
-        input = AVAssetWriterInput(mediaType: .video,
-                                   outputSettings: VideoEncoding.settings(width: width, height: height, fps: fps, compression: compression))
+        input = VideoEncoding.videoInput(for: writer, width: width, height: height, fps: fps, compression: compression)
         input.expectsMediaDataInRealTime = true
         guard writer.canAdd(input) else { throw CaptureError.unavailable("H.264の録画設定を作れません") }
         writer.add(input)

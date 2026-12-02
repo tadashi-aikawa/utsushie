@@ -133,8 +133,7 @@ private final class VideoExportJob: @unchecked Sendable {
         reader.add(output)
         writer = try AVAssetWriter(outputURL: destination, fileType: .mp4)
         writer.shouldOptimizeForNetworkUse = true; writer.movieTimeScale = 60000
-        input = AVAssetWriterInput(mediaType: .video,
-                                   outputSettings: VideoEncoding.settings(width: width, height: height, fps: fps, compression: compression))
+        input = VideoEncoding.videoInput(for: writer, width: width, height: height, fps: fps, compression: compression)
         input.expectsMediaDataInRealTime = false; input.transform = transform; input.mediaTimeScale = 60000
         guard writer.canAdd(input) else { throw CaptureError.unavailable("H.264の書き出し設定を作れません") }
         writer.add(input)
