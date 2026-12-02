@@ -109,6 +109,8 @@ UTSUSHIE(写絵)は、画面をWebP画像またはMP4動画で保存し、クリ
     - 確認: `AVVideoQualityKey`のH.264での扱いは公開仕様にありません。`VideoEncoding.videoInput`が入力を作るたびに`AVAssetWriter.canApply`で確かめ、拒まれたら大の設定で書きます。
       - 理由: ハードウェアのエンコーダーは、同時に使えるセッションに全プロセスで上限があります。埋まると既定のセッションは`Quality`を持たないソフトウェアのエンコーダーになり、`AVAssetWriterInput`が`NSInvalidArgumentException`で拒み、Swiftからは受けられずに落ちるためです。
         - 実測: M4 Pro・macOS 26.7.3では32セッションでした。別のプロセスが埋めても同じく拒まれました。入力を作った後に埋まった場合は、書き出しまで完了しました。
+        - 起きる場面: 主に並列で走るテストです。全件の実測では、テストのプロセスが最大28セッションほどを同時に使いました。UTSUSHIEは録画・書き出しごとに1セッションなので、実際の利用ではほぼ起きません。
+        - 位置づけ: テストで落ちないためのフォールバックです。READMEには書かず、利用者向けの仕様にしません。
       - 試験: 実際に埋める試験はマシン全体のエンコーダーを使い切るので、`UTSUSHIE_FILL_HARDWARE_ENCODERS=1`のときだけ走らせます。通常は`videoInput`の`make`を差し替えて、確かめた後に拒まれた場合を試します。
       - 例外: 確かめてから作るまでに埋まる場合に備え、作成はObjCの`UTSMakeVideoWriterInput`で例外を受け、nilなら大で作ります。
       - 直接作らない: 映像の`AVAssetWriterInput`を`VideoEncoding.settings`の小から直接作りません。
