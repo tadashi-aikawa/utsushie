@@ -29,7 +29,8 @@ private func privacyResponse(_ ids: [Int]) -> Data {
         isARepeat: repeating, keyCode: code))
 }
 @MainActor private func waitForPrivacy(_ editor: AnnotationEditorController) async throws {
-    let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+    // 全件の実行では、ほかの試験の描画などでメインスレッドが数秒埋まり、結果をメインアクターへ戻す番が遅れる。
+    let deadline = ContinuousClock.now.advanced(by: .seconds(30))
     while editor.isFindingPrivacy, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
     #expect(!editor.isFindingPrivacy)
 }

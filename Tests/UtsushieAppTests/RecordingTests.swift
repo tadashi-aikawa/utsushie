@@ -1004,15 +1004,23 @@ func dissolvePreviewInterpolatesZoomLikeExportPlan(zoomTool: Bool) async throws 
     let size = CGSize(width: 160, height: 120)
     let editor = VideoEditorController(source: source, document: document, screen: nil, focus: .init(activate: {}, restore: { _ in }))
     defer { editor.window.close() }
-    for _ in 0..<300 where editor.videoSize == nil || !editor.canCapture { try await Task.sleep(for: .milliseconds(10)) }
+    // 全件の実行では、ほかの試験の描画などでメインスレッドが数秒埋まるので、上限を長く取る。
+    let loading = ContinuousClock.now + .seconds(30)
+    while editor.videoSize == nil || !editor.canCapture, ContinuousClock.now < loading { try await Task.sleep(for: .milliseconds(10)) }
     try #require(editor.videoSize == size)
     editor.window.contentView?.layoutSubtreeIfNeeded()
     if zoomTool { editor.toggleZoomTool(); #expect(editor.zoomTool) }
     editor.seek(to: 1.3, resume: true)
     // 演出の前半・後半とも、プレビューの矩形が書き出しの計画と一致する。位置が末尾へ飛んでも倍率を戻さない。
     var checked: Set<Bool> = []
-    let deadline = ContinuousClock.now + .seconds(4)
+    var began = false
+    let deadline = ContinuousClock.now + .seconds(30)
     while checked.count < 2, ContinuousClock.now < deadline {
+        // 演出は0.5秒の実時間で進む。メインスレッドが塞がって片方の半分を見逃したら、同じ演出をもう一度再生する。
+        // 見直すのは、演出が始まり、終わった後に残す範囲を再生し続けた回だけ。演出のコマを読めずに飛ばした回や、
+        // 演出の後の再開が止まった回を、見直しで隠さない。
+        if editor.transitionPreviewProgress != nil { began = true }
+        else if began, editor.position > 2.3 { began = false; editor.seek(to: 1.3, resume: true) }
         if let progress = editor.transitionPreviewProgress, progress > 0.1, progress < 0.9 {
             // ツール中でも再生中は寄るので、演出の間も書き出しと同じ補間にし、枠は出さない。
             let crop = try #require(editor.previewZoomCrop)

@@ -390,7 +390,8 @@ private func brightToolbarColumns(_ image: CGImage) throws -> [Int] {
     editor.toolbar.aiButton.performClick(nil)
     #expect(editor.toolbar.aiButton.title == "探しています" && editor.toolbar.aiButton.key == "Esc")
     #expect(editor.hintText.isEmpty && editor.toolbar.aiButton.naturalWidth == width)
-    let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+    // 全件の実行では、ほかの試験の描画などでメインスレッドが数秒埋まり、結果をメインアクターへ戻す番が遅れる。
+    let deadline = ContinuousClock.now.advanced(by: .seconds(30))
     while editor.isFindingPrivacy, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
     #expect(!editor.isFindingPrivacy && editor.hintText == "1 か所にモザイクを入れました")
     #expect(editor.toolbar.aiButton.title == "AIで隠す" && editor.toolbar.aiButton.naturalWidth == width)

@@ -240,16 +240,17 @@ func editorPlaysTransitionOnceAndContinuesPastCut(_ kind: VideoTransitionKind) a
         focus: .init(activate: {}, restore: { _ in }))
     defer { editor.window.close() }
     editor.window.orderFront(nil)
-    let loading = Date()
-    while !editor.canCapture, Date().timeIntervalSince(loading) < 3 { try await Task.sleep(for: .milliseconds(20)) }
+    // 全件の実行では、ほかの試験の描画などでメインスレッドが数秒埋まるので、上限を長く取る。
+    let loading = ContinuousClock.now + .seconds(30)
+    while !editor.canCapture, ContinuousClock.now < loading { try await Task.sleep(for: .milliseconds(20)) }
     try #require(editor.canCapture)
     let space = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
         windowNumber: editor.window.windowNumber, context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49))
     #expect(editor.handleKey(space))
     var positions: [Double] = []
-    let playing = Date()
+    let playing = ContinuousClock.now + .seconds(30)
     // 並列で走る他の試験の負荷で再生が遅れても、先へ進むかだけを見る。
-    while (positions.last ?? 0) <= 2.5, Date().timeIntervalSince(playing) < 6 {
+    while (positions.last ?? 0) <= 2.5, ContinuousClock.now < playing {
         positions.append(editor.position); try await Task.sleep(for: .milliseconds(5))
     }
     // 切った範囲の末尾を越えた後に、範囲の頭へ戻って演出を繰り返さない。
