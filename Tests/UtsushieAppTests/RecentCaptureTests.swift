@@ -550,18 +550,26 @@ func libraryRestoresSavedFrameBeforeAttachingDelegateAndKeepsGridPositive(_ save
     #expect(menu.items.contains { $0.title == "UTSUSHIEを終了" && $0.target === delegate })
 }
 
-@MainActor @Test func applicationMenuStartsWithVersionAndUpdateCheck() throws {
+@MainActor @Test func applicationMenuOpensReadmeBelowUpdateCheck() throws {
     let app = NSApplication.shared
     let delegate = AppDelegate()
+    var opened: [URL] = []
+    delegate.openDocumentationURL = { opened.append($0) }
     defer { delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification, object: app)) }
     delegate.installStatusMenu()
     let menu = try #require(delegate.installedStatusMenu)
     // 区切り線は"-"、警告は空の題で並ぶ。
     let titles = menu.items.map { $0.isSeparatorItem ? "-" : $0.title }
-    #expect(titles.count == 11)
+    try #require(titles.count == 12)
     #expect(titles.first?.hasPrefix("UTSUSHIE ") == true && !menu.items[0].isEnabled)
-    #expect(Array(titles.dropFirst()) == ["アップデートを確認…", "-", "撮影", "-", "撮影の一覧を開く", "保存フォルダを開く", "設定ファイルを開く", "", "-", "UTSUSHIEを終了"])
+    #expect(Array(titles.dropFirst()) == ["アップデートを確認…", "ドキュメントを開く", "-", "撮影", "-",
+                                        "撮影の一覧を開く", "保存フォルダを開く", "設定ファイルを開く", "", "-", "UTSUSHIEを終了"])
     #expect(menu.items[1].target === delegate && menu.items[1].action == NSSelectorFromString("checkForUpdates"))
+    let documentation = menu.items[2]
+    try #require(documentation.isEnabled && !documentation.isHidden && documentation.target === delegate)
+    try #require(documentation.action == NSSelectorFromString("openDocumentation"))
+    menu.performActionForItem(at: 2)
+    #expect(opened.map(\.absoluteString) == ["https://github.com/tadashi-aikawa/utsushie/blob/main/README.md"])
 }
 
 @MainActor @Test func videoExportCountOutlivesLibraryCard() throws {

@@ -17,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var captureLibrary: CaptureLibraryController?
     private let updater = UpdaterFeature()
     var installedStatusMenu: NSMenu? { statusItem?.menu }
+    var openDocumentationURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
     private let annotationNavigationDiagnostics = AnnotationNavigationDiagnostics()
     private let recordingBorder = RecordingBorder()
     private var recordingState = RecordingState()
@@ -176,6 +177,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let versionItem = NSMenuItem(title: "UTSUSHIE \(version)", action: nil, keyEquivalent: "")
         versionItem.isEnabled = false; menu.addItem(versionItem)
         _ = add("アップデートを確認…", #selector(checkForUpdates))
+        _ = add("ドキュメントを開く", #selector(openDocumentation))
         menu.addItem(.separator())
         shootItem = add("撮影", #selector(shoot))
         menu.addItem(.separator())
@@ -609,6 +611,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } catch { alert("保存フォルダを開けません", error.localizedDescription) }
     }
     @objc private func checkForUpdates() { updater.checkForUpdates() }
+    @objc private func openDocumentation() {
+        openDocumentationURL(URL(string: "https://github.com/tadashi-aikawa/utsushie/blob/main/README.md")!)
+    }
     /// ファイルへ書く作業はカードや一覧の寿命と切り離して`backgroundWork`で数える。
     private var updateWorkState: UpdateWorkState {
         UpdateWorkState(recording: recordingState.phase, stoppingStream: stoppingStream, fileWork: thumbnails.backgroundWork.count,
