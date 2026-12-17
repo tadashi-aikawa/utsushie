@@ -1061,28 +1061,25 @@ final class VideoEditorTimeline: NSView {
            abs(x(mark.time) - point.x) <= 10 { onSelectStill?(mark.id); return }
         hit = VideoTimelineGesture.hit(x: point.x - strip.minX, y: point.y - strip.minY, width: strip.width, document: document)
         guard hit != .outside else { return }
+        dragStart = point; dragDocument = document; selection = nil; didDrag = false
         if case let .zoom(index) = hit {
             // 区間を選び、押した位置へ移る。4ptを超えて引くと長さを保って動かす。
             // 選んである区間を動かさずに離すと、補間の秒数のメニューを開く。
             let id = document.zooms[index].id
             zoomBoundaryWasSelected = selectedZoom == id
-            dragStart = point; dragDocument = document; selection = nil; selectedZoom = id; zoomBoundaryMoved = false
+            selectedZoom = id
             onSelection?(); onSeek?(time(point.x))
             return
         }
-        dragStart = point; dragDocument = document; selection = nil; zoomBoundaryMoved = false
         if case let .zoomBoundary(index, _) = hit {
             zoomBoundaryWasSelected = selectedZoom == document.zooms[index].id
             selectedZoom = document.zooms[index].id
         } else { selectedZoom = nil }
         onSelection?()
         if hit == .strip { onSeek?(time(point.x)) }
-        if case let .boundary(segment, start) = hit {
-            onEdit?(document, false)
-            onBoundaryPreview?(start ? document.kept[segment].start : document.kept[segment].end)
-        }
+        // つまみの判定は帯の内側まである。再生だけ止め、クリックで端のコマが一瞬出ないようにする。
+        if draggingBoundary { onEdit?(document, false) }
         if case let .zoomBoundary(index, start) = hit {
-            onEdit?(document, false)
             onBoundaryPreview?(start ? document.zooms[index].range.start : document.zooms[index].range.end)
         }
     }
@@ -1090,18 +1087,21 @@ final class VideoEditorTimeline: NSView {
         guard let start = dragStart, var next = dragDocument else { return }
         let point = convert(event.locationInWindow, from: nil)
         switch hit {
-        case let .boundary(segment, start):
-            let boundary = next.moveBoundary(segment: segment, start: start, to: time(point.x))
+        case let .boundary(segment, edge):
+            // 帯の範囲選択と同じく横に4ptを超えてから動かす。開始後は元の位置まで微調整できる。
+            if !didDrag, abs(point.x - start.x) <= 4 { return }
+            didDrag = true
+            let boundary = next.moveBoundary(segment: segment, start: edge, to: time(point.x))
             onEdit?(next, false); onBoundaryPreview?(boundary)
         case let .zoomBoundary(index, edge):
             // 短い区間では端の判定が区間全体を覆うので、4ptを超えるまではクリックとして扱う。
-            if !zoomBoundaryMoved, hypot(point.x - start.x, point.y - start.y) <= 4 { return }
-            zoomBoundaryMoved = true
+            if !didDrag, hypot(point.x - start.x, point.y - start.y) <= 4 { return }
+            didDrag = true
             let boundary = next.moveZoomBoundary(index: index, start: edge, to: time(point.x))
             onEdit?(next, false); onBoundaryPreview?(boundary)
         case let .zoom(index):
-            if !zoomBoundaryMoved, hypot(point.x - start.x, point.y - start.y) <= 4 { return }
-            zoomBoundaryMoved = true
+            if !didDrag, hypot(point.x - start.x, point.y - start.y) <= 4 { return }
+            didDrag = true
             // 押した時点の区間から、押した点からの移動量だけ動かす。再生位置は区間と一緒に動かし、ツールの枠を見失わない。
             let original = next.zooms[index].range.start
             guard let moved = next.moveZoomRange(index: index, by: time(point.x) - time(start.x)) else { return }
@@ -1116,20 +1116,24 @@ final class VideoEditorTimeline: NSView {
     private var draggingBoundary: Bool {
         switch hit { case .boundary, .zoomBoundary: true; default: false }
     }
-    /// ズーム区間の端か中を押してから、4ptを超えて動かしたか。
-    private var zoomBoundaryMoved = false
+    /// つまみかズーム区間でドラッグを開始したか。
+    private var didDrag = false
     private var zoomBoundaryWasSelected = false
     override func mouseUp(with event: NSEvent) {
-        if draggingBoundary { onEdit?(document, true); onBoundaryPreview?(nil) }
-        if case .zoom = hit, zoomBoundaryMoved { onEdit?(document, true) }
+        if case .boundary = hit, !didDrag, let start = dragStart {
+            onSeek?(time(start.x))
+        } else if draggingBoundary {
+            onEdit?(document, true); onBoundaryPreview?(nil)
+        }
+        if case .zoom = hit, didDrag { onEdit?(document, true) }
         // 選んである区間を端でも中でも動かさずに離したら、秒数のメニューを開く。
         var menu: UUID?
         switch hit {
         case let .zoomBoundary(index, _), let .zoom(index):
-            if !zoomBoundaryMoved, zoomBoundaryWasSelected, document.zooms.indices.contains(index) { menu = document.zooms[index].id }
+            if !didDrag, zoomBoundaryWasSelected, document.zooms.indices.contains(index) { menu = document.zooms[index].id }
         default: break
         }
-        dragStart = nil; dragDocument = nil; hit = .outside; zoomBoundaryMoved = false; zoomBoundaryWasSelected = false
+        dragStart = nil; dragDocument = nil; hit = .outside; didDrag = false; zoomBoundaryWasSelected = false
         if let menu { showZoomMenu(for: menu) }
     }
     /// 開いている秒数のメニュー。テストだけに使う。
@@ -1140,8 +1144,8 @@ final class VideoEditorTimeline: NSView {
         // 引いている途中の変更は履歴に入っていないので、引く前へ戻す。ツールの切り替えなどで取り消しても、未確定の形を残さない。
         if let original = dragDocument, document != original { onEdit?(original, false) }
         // 区間を動かした分だけ再生位置も動かしたので、押した位置へ戻す。戻さないとツールの枠の対象を見失う。
-        if case .zoom = hit, zoomBoundaryMoved, let start = dragStart { onSeek?(time(start.x)) }
-        dragStart = nil; dragDocument = nil; hit = .outside; zoomBoundaryMoved = false; zoomBoundaryWasSelected = false
+        if case .zoom = hit, didDrag, let start = dragStart { onSeek?(time(start.x)) }
+        dragStart = nil; dragDocument = nil; hit = .outside; didDrag = false; zoomBoundaryWasSelected = false
         return interacting
     }
     override func draw(_ dirtyRect: NSRect) {

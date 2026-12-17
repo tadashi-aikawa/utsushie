@@ -1473,6 +1473,7 @@ func zoomPlacedAwayFromPlayheadSeeksIntoRangeAndKeepsOutline(fromCut: Bool) asyn
         #expect(!overlay.isHidden && abs((pixel() ?? -1000) - expected) <= 8)
     }
     timeline.mouseDown(with: try event(.leftMouseDown, source.duration))
+    timeline.mouseDragged(with: try event(.leftMouseDragged, source.duration + 0.1))
     try await expectPixel(200) // 録画末尾は最後の実コマ。
     timeline.mouseDragged(with: try event(.leftMouseDragged, 1.39))
     try await expectPixel(80) // 1.4秒の次コマを先取りしない。

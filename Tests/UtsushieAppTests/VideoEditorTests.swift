@@ -65,6 +65,44 @@ private final class VideoRunningApplication: NSRunningApplication, @unchecked Se
     #expect(closed)
 }
 
+@MainActor @Test func videoBoundaryClickSeeksToPointerWithoutPreviewingOrMovingTheCut() throws {
+    let document = VideoEditDocument(duration: 10, kept: [.init(0, 4), .init(6, 10)])
+    let editor = VideoEditorController(source: URL(fileURLWithPath: "/tmp/utsushie-test-missing.mp4"),
+        document: document, screen: nil, focus: .init(activate: {}, restore: { _ in }))
+    defer { editor.window.close() }
+    editor.window.contentView?.layoutSubtreeIfNeeded()
+    let timeline = editor.timeline
+    let width = timeline.bounds.width - 48
+    func event(_ type: NSEvent.EventType, _ x: CGFloat, _ dy: CGFloat = 0) throws -> NSEvent {
+        let location = timeline.convert(CGPoint(x: 24 + x, y: 80 + dy), to: nil)
+        return try #require(NSEvent.mouseEvent(with: type, location: location, modifierFlags: [], timestamp: 0,
+            windowNumber: editor.window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+    }
+    // 切った範囲の左のつまみの手前と、右のつまみの上。クリック中に少しぶれても境界を動かさない。
+    for (x, dx, dy) in [(width * 0.4 - 3, 0.0, 0.0), (width * 0.6 - 5, 4.0, 0.0), (width * 0.4 - 2, 0.0, 6.0)] {
+        timeline.mouseDown(with: try event(.leftMouseDown, x))
+        #expect(editor.boundaryPreviewTime == nil)
+        if dx != 0 || dy != 0 {
+            timeline.mouseDragged(with: try event(.leftMouseDragged, x + dx, dy))
+            #expect(editor.boundaryPreviewTime == nil)
+        }
+        timeline.mouseUp(with: try event(.leftMouseUp, x + dx, dy))
+        #expect(abs(editor.position - x / width * 10) < 0.000001)
+        #expect(timeline.position == editor.position)
+        #expect(timeline.document == document)
+    }
+    let position = editor.position
+    let edge = width * 0.4
+    timeline.mouseDown(with: try event(.leftMouseDown, edge))
+    timeline.mouseDragged(with: try event(.leftMouseDragged, edge + 5))
+    #expect(editor.boundaryPreviewTime != nil)
+    // ドラッグ開始後は4pt以内へ引き戻してもクリックに戻らない。
+    timeline.mouseDragged(with: try event(.leftMouseDragged, edge + 1))
+    timeline.mouseUp(with: try event(.leftMouseUp, edge + 1))
+    #expect(abs(timeline.document.kept[0].end - (edge + 1) / width * 10) < 0.000001)
+    #expect(editor.position == position && timeline.position == position)
+}
+
 @MainActor @Test func videoBoundaryDragIsOneUndoStepAndUndoDuringDragCancelsPreview() throws {
     let editor = VideoEditorController(source: URL(fileURLWithPath: "/tmp/utsushie-test-missing.mp4"),
         document: VideoEditDocument(duration: 10), screen: nil, focus: .init(activate: {}, restore: { _ in }))
@@ -79,7 +117,7 @@ private final class VideoRunningApplication: NSRunningApplication, @unchecked Se
             windowNumber: editor.window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
     }
     timeline.mouseDown(with: try event(.leftMouseDown, 0))
-    #expect(editor.boundaryPreviewTime == 0 && editor.position == 0)
+    #expect(editor.boundaryPreviewTime == nil && editor.position == 0)
     timeline.mouseDragged(with: try event(.leftMouseDragged, 1))
     timeline.mouseDragged(with: try event(.leftMouseDragged, 2))
     #expect(editor.boundaryPreviewTime == 2 && editor.position == 0)
