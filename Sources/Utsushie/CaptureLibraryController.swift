@@ -7,6 +7,9 @@ import UtsushieCore
 @MainActor
 final class CaptureLibraryController: NSWindowController, NSWindowDelegate, NSCollectionViewDataSource,
     NSCollectionViewDelegate, @preconcurrency QLPreviewPanelDataSource, @preconcurrency QLPreviewPanelDelegate {
+    static let displayName = "撮影したファイルの一覧"
+    static let openMenuTitle = displayName + "を開く"
+
     private let directory: () -> URL
     private let config: () -> UtsushieConfig
     private let thumbnails: ThumbnailController
@@ -14,7 +17,8 @@ final class CaptureLibraryController: NSWindowController, NSWindowDelegate, NSCo
     private let scroll = NSScrollView()
     private let layout = NSCollectionViewFlowLayout()
     private let footer = LibraryFooter()
-    private let empty = NSTextField(labelWithString: "撮影はありません")
+    private static let emptyMessage = "一覧に表示できるファイルがありません"
+    private let empty = NSTextField(labelWithString: CaptureLibraryController.emptyMessage)
     private let pathLabel = NSTextField(labelWithString: "")
     private var previousApplication: NSRunningApplication?
     var applicationFocus = AnnotationApplicationFocus()
@@ -57,7 +61,7 @@ final class CaptureLibraryController: NSWindowController, NSWindowDelegate, NSCo
             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         super.init(window: window)
         window.isReleasedWhenClosed = false
-        window.title = "撮影の一覧 0件"; window.minSize = CGSize(width: 680, height: 440)
+        window.title = "\(Self.displayName) 0件"; window.minSize = CGSize(width: 680, height: 440)
         window.backgroundColor = UITheme.ink; window.appearance = NSAppearance(named: .darkAqua)
         window.center()
         let accessory = NSTitlebarAccessoryViewController()
@@ -147,14 +151,15 @@ final class CaptureLibraryController: NSWindowController, NSWindowDelegate, NSCo
             if selection != oldSelection { cancelDelete(.selectionChange) }
             statuses = statuses.filter { positions[$0.key] != nil }
             pathLabel.stringValue = directory.path; pathLabel.toolTip = directory.path
-            window?.title = "撮影の一覧 \(result.count)件"
-            empty.stringValue = "撮影はありません"; empty.isHidden = !result.isEmpty
+            window?.title = "\(Self.displayName) \(result.count)件"
+            empty.stringValue = Self.emptyMessage; empty.isHidden = !result.isEmpty
             collection.reloadData(); syncSelection(scrollToSelection: false); updateFooter()
             previewPanel?.reloadData()
         } catch {
             guard !Task.isCancelled, token == generation else { return }
-            message = "! 撮影の一覧を読めませんでした: " + error.localizedDescription
-            empty.stringValue = "! 撮影の一覧を読めませんでした"; empty.isHidden = !files.isEmpty
+            let failure = "! \(Self.displayName)を読み込めませんでした"
+            message = failure + ": " + error.localizedDescription
+            empty.stringValue = failure; empty.isHidden = !files.isEmpty
             updateFooter()
         }
     }
@@ -715,7 +720,7 @@ private final class LibraryFooter: NSView {
         let closeHint = (deleteArmed ? "Esc" : "Q Esc", deleteArmed ? "確認解除" : "閉じる")
         var hints = multiple
             ? [("⇧←↓↑→", "範囲"), ("⌘A", "全選択"), ("X", "ゴミ箱"), ("⌘C", "コピー"), closeHint]
-            : [("←↓↑→ HJKL", "移動"), ("⏎", "編集"), ("S", "保存"), ("O", "Finder"), ("P", "浮かべる"), ("X", "ゴミ箱"), ("⌘C", "コピー"), ("Space", "プレビュー"), closeHint]
+            : [("←↓↑→ HJKL", "移動"), ("⏎", "編集"), ("S", "別名で保存"), ("O", "Finderで表示"), ("P", "ピン留め"), ("X", "ゴミ箱"), ("⌘C", "コピー"), ("Space", "プレビュー"), closeHint]
         func measure(_ hints: [(String, String)]) -> [(CGFloat, CGFloat)] {
             hints.map { key, label in
                 (max(17, ceil((key as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 10.5, weight: .medium)]).width) + 8),

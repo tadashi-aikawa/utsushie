@@ -158,8 +158,8 @@ private func uiPixel(_ image: CGImage, x: Int, y: Int) throws -> [Int] {
         #expect(buttons[index].acceptsFirstMouse(for: nil))
     }
     #expect(buttons[0].isEnabled)
-    // 動画は浮かべられない。
-    #expect(!buttons[1].isEnabled && buttons[1].toolTip == "画面に浮かべる P")
+    // 動画はピン留めできない。
+    #expect(!buttons[1].isEnabled && buttons[1].toolTip == "画像をピン留め P")
     #expect(buttons[2...4].allSatisfy { $0.isEnabled })
     // 任意のプレビュー出力先は検証用。実際のカードを表示せずに描画する。
     if let directory = ProcessInfo.processInfo.environment["UTSUSHIE_UI_PREVIEW_DIR"] {

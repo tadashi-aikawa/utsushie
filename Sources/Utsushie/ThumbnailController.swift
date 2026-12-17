@@ -35,7 +35,7 @@ final class ThumbnailController {
     private var memoryDirectory: URL?
     var listCaptures: @Sendable (URL) throws -> [RecentCaptureFile] = { try RecentCaptureStore.files(in: $0) }
     let pins = ImagePinController()
-    /// 浮かべる画像の読み込みや表示に失敗した。
+    /// ピン留めする画像の読み込みや表示に失敗した。
     var onPinFailure: ((Error) -> Void)?
 
     @discardableResult
@@ -171,10 +171,10 @@ final class ThumbnailController {
     func closeLibrarySessions() {
         for card in libraryCards { card.onClose?() }
     }
-    /// 保存済みのWebPを読み直して浮かべる。撮った範囲と倍率はカードがあればそこから取り、無ければ1xで画面の中央に出す。
+    /// 保存済みのWebPを読み直してピン留めする。撮った範囲と倍率はカードがあればそこから取り、無ければ1xで画面の中央に出す。
     func pin(_ url: URL, screen: NSScreen?) async throws {
         guard url.pathExtension.lowercased() == ArtifactKind.webP.fileExtension else {
-            throw CaptureError.unavailable("浮かべられるのは画像だけです")
+            throw CaptureError.unavailable("ピン留めできるのは画像だけです")
         }
         guard !removingURLs.contains(url.standardizedFileURL) else { throw CaptureError.unavailable("ゴミ箱へ移しています") }
         let artifact = card(for: url)?.artifact
@@ -743,9 +743,9 @@ final class ThumbnailView: NSView, NSDraggingSource {
     func configureButtons() {
         guard let card else { return }
         let definitions: [(CardAction, String, String, String, Selector)] = [
-            (.annotate, card.artifact.kind == .mp4 ? "scissors" : "pencil", "⏎", card.artifact.kind == .mp4 ? "動画を編集 ⏎" : "注釈 ⏎", #selector(ThumbnailCard.edit)),
-            (.pin, "pin", "P", "画面に浮かべる P", #selector(ThumbnailCard.pin)),
-            (.save, "square.and.arrow.down", "S", "別名保存 S", #selector(ThumbnailCard.saveAs)),
+            (.annotate, card.artifact.kind == .mp4 ? "scissors" : "pencil", "⏎", card.artifact.kind == .mp4 ? "動画を編集 ⏎" : "画像を編集 ⏎", #selector(ThumbnailCard.edit)),
+            (.pin, "pin", "P", "画像をピン留め P", #selector(ThumbnailCard.pin)),
+            (.save, "square.and.arrow.down", "S", "別名で保存 S", #selector(ThumbnailCard.saveAs)),
             (.reveal, "folder", "O", "Finderで表示 O", #selector(ThumbnailCard.reveal)),
             (.trash, "trash", "X", "ゴミ箱へ移す X を2回", #selector(ThumbnailCard.trash))]
         for (action, symbol, key, label, selector) in definitions {

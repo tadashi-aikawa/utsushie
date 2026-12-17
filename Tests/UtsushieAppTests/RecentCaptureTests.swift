@@ -546,7 +546,7 @@ func libraryRestoresSavedFrameBeforeAttachingDelegateAndKeepsGridPositive(_ save
     delegate.installStatusMenu()
     let menu = try #require(delegate.installedStatusMenu)
     #expect(menu.items.contains { $0.title == "撮影" && $0.target === delegate })
-    #expect(menu.items.contains { $0.title == "撮影の一覧を開く" && $0.target === delegate })
+    #expect(menu.items.contains { $0.title == "撮影したファイルの一覧を開く" && $0.target === delegate })
     #expect(menu.items.contains { $0.title == "UTSUSHIEを終了" && $0.target === delegate })
 }
 
@@ -563,7 +563,7 @@ func libraryRestoresSavedFrameBeforeAttachingDelegateAndKeepsGridPositive(_ save
     try #require(titles.count == 12)
     #expect(titles.first?.hasPrefix("UTSUSHIE ") == true && !menu.items[0].isEnabled)
     #expect(Array(titles.dropFirst()) == ["アップデートを確認…", "ドキュメントを開く", "-", "撮影", "-",
-                                        "撮影の一覧を開く", "保存フォルダを開く", "設定ファイルを開く", "", "-", "UTSUSHIEを終了"])
+                                        "撮影したファイルの一覧を開く", "保存フォルダを開く", "設定ファイルを開く", "", "-", "UTSUSHIEを終了"])
     #expect(menu.items[1].target === delegate && menu.items[1].action == NSSelectorFromString("checkForUpdates"))
     let documentation = menu.items[2]
     try #require(documentation.isEnabled && !documentation.isHidden && documentation.target === delegate)

@@ -344,8 +344,8 @@ import UtsushieCore
 
     let video = directory.appendingPathComponent("clip.mp4")
     try Data([0]).write(to: video)
-    do { try await thumbnails.pin(video, screen: screen); Issue.record("動画を浮かべてしまいました") }
-    catch { #expect(error.localizedDescription == "浮かべられるのは画像だけです") }
+    do { try await thumbnails.pin(video, screen: screen); Issue.record("動画をピン留めしてしまいました") }
+    catch { #expect(error.localizedDescription == "ピン留めできるのは画像だけです") }
     thumbnails.add(SharedArtifact(url: video, kind: .mp4, width: 64, height: 40, byteCount: 1, duration: 1),
         image: nil, copied: false, seconds: 100, screen: screen)
     let videoCard = try #require(thumbnails.card(for: video))

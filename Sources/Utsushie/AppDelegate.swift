@@ -79,7 +79,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         thumbnails.onArtifactsChange = { [weak self] in self?.captureLibrary?.refresh() }
         thumbnails.onLibraryExportStatus = { [weak self] url, status in self?.captureLibrary?.setExportStatus(url, status: status) }
         thumbnails.onWarning = { [weak self] in self?.addWarning($0) }
-        thumbnails.onPinFailure = { [weak self] in self?.alert("画像を浮かべられませんでした", $0.localizedDescription) }
+        thumbnails.onPinFailure = { [weak self] in self?.alert("画像をピン留めできませんでした", $0.localizedDescription) }
         thumbnails.pins.onAdded = { [weak self] in self?.capture.prefetch() }
         reloadConfig()
         VideoEditStore.cleanupAtLaunch(directory: config.outputURL()).forEach { addWarning($0) }
@@ -181,7 +181,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         shootItem = add("撮影", #selector(shoot))
         menu.addItem(.separator())
-        libraryItem = add("撮影の一覧を開く", #selector(openLibrary))
+        libraryItem = add(CaptureLibraryController.openMenuTitle, #selector(openLibrary))
         _ = add("保存フォルダを開く", #selector(openFolder))
         _ = add("設定ファイルを開く", #selector(openConfig))
         warningItem = add("", #selector(showWarnings))
@@ -213,9 +213,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         libraryHotkey.unregister()
         if let warning = hotkey.register(config.hotkey) { configWarnings.append(warning) }
         if let key = config.libraryHotkey {
-            if let warning = libraryHotkey.register(key) { configWarnings.append("撮影の一覧: " + warning) }
+            if let warning = libraryHotkey.register(key) { configWarnings.append(CaptureLibraryController.displayName + ": " + warning) }
         } else { libraryHotkey.unregister() }
-        libraryItem?.title = "撮影の一覧を開く" + (config.libraryHotkey.map { "  " + HotkeyPresentation.label($0) } ?? "")
+        libraryItem?.title = CaptureLibraryController.openMenuTitle + (config.libraryHotkey.map { "  " + HotkeyPresentation.label($0) } ?? "")
         updateHotkeyLabel()
         replaceConfigurationWarnings(configWarnings)
     }
@@ -250,7 +250,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func openLibrary() {
         reloadConfig()
         guard let captureLibrary else {
-            alert("撮影の一覧を開けませんでした", "アプリを再起動してください。")
+            alert("\(CaptureLibraryController.displayName)を開けませんでした", "アプリを再起動してください。")
             return
         }
         captureLibrary.open()

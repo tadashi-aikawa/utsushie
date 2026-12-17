@@ -56,6 +56,7 @@ import UtsushieCore
     let collection = try #require(scroll.documentView as? NSCollectionView)
     let layout = try #require(collection.collectionViewLayout as? NSCollectionViewFlowLayout)
     scroll.scrollerStyle = .legacy
+    #expect(window.title == "撮影したファイルの一覧 0件")
     await library.reload()
     content.layoutSubtreeIfNeeded()
     collection.layoutSubtreeIfNeeded()
@@ -68,6 +69,7 @@ import UtsushieCore
     }
     await library.reload()
     await settleGrid(content, scroll, collection)
+    #expect(window.title == "撮影したファイルの一覧 48件")
     #expect(scroll.contentSize.width < widthWithoutScroller)
     #expect(scroll.verticalScroller?.isHidden == false)
     try expectGridAndVerticalKeys(library, collection)

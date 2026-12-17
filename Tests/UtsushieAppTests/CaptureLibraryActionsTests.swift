@@ -303,6 +303,17 @@ func libraryCopiesAllImagesAndVideosInDisplayOrderWithoutGeneralPasteboard(_ mod
     return (thumbnails, url, directory)
 }
 
+@MainActor @Test func imageCardUsesTheSameActionNamesForTooltipsAndAccessibility() throws {
+    let (thumbnails, url, directory) = try trashCardFixture()
+    defer { for card in thumbnails.cards { thumbnails.remove(card.id) }; try? FileManager.default.removeItem(at: directory) }
+    let card = try #require(thumbnails.card(for: url))
+    let view = try #require(card.panel.contentView)
+    let buttons = view.subviews.compactMap { $0 as? NSButton }.sorted { $0.frame.minX < $1.frame.minX }
+    let labels = ["画像を編集 ⏎", "画像をピン留め P", "別名で保存 S", "Finderで表示 O", "ゴミ箱へ移す X を2回"]
+    #expect(buttons.compactMap { $0.toolTip } == labels)
+    #expect(buttons.compactMap { $0.accessibilityLabel() } == labels)
+}
+
 @MainActor @Test func cardTrashNeedsTwoPressesAndEveryInterruptionCancelsWithoutClosing() async throws {
     let (thumbnails, url, directory) = try trashCardFixture()
     defer { for card in thumbnails.cards { thumbnails.remove(card.id) }; try? FileManager.default.removeItem(at: directory) }
