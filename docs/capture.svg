@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="864" height="448" viewBox="0 0 864 448" role="img" aria-labelledby="title desc" font-family="Hiragino Sans, Noto Sans CJK JP, sans-serif">
+  <title id="title">撮影範囲の選び方</title>
+  <desc id="desc">⌘⇧2 の後に選べる6種類の撮影範囲。明るい部分が写ります。上段はウィンドウ、好きな範囲、ディスプレイ全体。下段は前回と同じ範囲、Chromeのページ部分、アプリのボタンやツールバーです。</desc>
+  <defs>
+    <g id="desktop">
+      <rect width="238" height="138" rx="5" fill="#8baec4"/>
+      <path fill="#abcad4" d="M0 102Q68 50 130 81T238 72V133Q238 138 233 138H5Q0 138 0 133Z"/>
+      <path d="M0 10V5Q0 0 5 0H233Q238 0 238 5V10Z" fill="#cfe3ed"/>
+      <path d="M6 5H11M15 5H32M36 5H47M214 5H220M224 5H232" stroke="#5a7188" stroke-width="3"/>
+      <rect x="18" y="17" width="202" height="109" rx="5" fill="#fff"/>
+      <g fill="#8394aa">
+        <circle cx="27" cy="26" r="2.5"/><circle cx="35" cy="26" r="2.5"/><circle cx="43" cy="26" r="2.5"/>
+        <rect x="56" y="22" width="113" height="8" rx="4" fill="#dee7ef"/>
+      </g>
+      <rect x="180" y="20" width="34" height="12" rx="3" fill="#3472aa"/>
+      <path d="M188 26H206" stroke="#fff" stroke-width="2"/>
+      <g transform="translate(26 38) scale(.75 .73)">
+        <path fill="#dcebef" d="M0 0H248V114H0Z"/>
+        <circle cx="185" cy="30" r="18" fill="#df7255"/>
+        <path d="M0 64L41 43 76 59 146 49 188 60 248 39V114H0Z" fill="#a1c0c7"/>
+        <path d="M15 90L106 16 121 16 204 90Z" fill="#5079a1"/>
+        <path d="M106 16H121L150 42 128 35 123 44 108 35 92 42 96 34 74 42Z" fill="#fff"/>
+        <path d="M0 73Q31 64 68 77T149 75T248 72V114H0Z" fill="#305671"/>
+        <path d="M0 88H248V114H0Z" fill="#79a7ba"/>
+        <path d="M21 94H89M164 96H203M133 103H182M47 108H102" stroke="#daebec" stroke-width="3"/>
+        <path d="M0 90L25 99 59 103 88 114H0ZM248 87L204 101 178 114H248Z" fill="#233d56"/>
+      </g>
+    </g>
+    <g id="dimmed">
+      <use xlink:href="#desktop"/>
+      <rect width="238" height="138" rx="5" fill="#0c192e" opacity=".65"/>
+    </g>
+    <path id="pointer" d="M0 0V26L7 20 12 31 18 28 13 17H22Z" fill="#142136" stroke="#fff" stroke-width="2" stroke-linejoin="round"/>
+    <clipPath id="window"><rect x="18" y="17" width="202" height="109" rx="5"/></clipPath>
+    <clipPath id="area"><rect x="60" y="42" width="129" height="72"/></clipPath>
+    <clipPath id="page"><rect x="18" y="35" width="202" height="91"/></clipPath>
+    <clipPath id="button"><rect x="180" y="20" width="34" height="12"/></clipPath>
+    <g id="selection" fill="none" stroke="#fff" stroke-width="2">
+      <rect x="60" y="42" width="129" height="72"/>
+      <path d="M59 56V41H74M175 41H190V56M190 100V115H175M74 115H59V100" stroke="#80b6ff" stroke-width="4"/>
+    </g>
+  </defs>
+  <rect width="864" height="448" rx="12" fill="#233043"/>
+  <path d="M288 16V432M576 16V432M14 224H850" stroke="#526075"/>
+  <g text-anchor="middle" fill="#fff" font-size="20" font-weight="600">
+    <text x="144" y="31">ウィンドウ全体</text>
+    <text x="432" y="31">好きな範囲</text>
+    <text x="720" y="31">ディスプレイ全体</text>
+    <text x="144" y="255">前回と同じ範囲</text>
+    <text x="432" y="255">Chromeのページ部分だけ</text>
+    <text x="720" y="255">アプリのボタンやツールバー</text>
+    <g fill="#b7d8ff" font-size="18">
+      <text x="144" y="56">クリック</text>
+      <text x="432" y="56">ドラッグで囲む</text>
+      <text x="720" y="56">Shift ＋ クリック</text>
+      <text x="144" y="280">Enter</text>
+      <text x="432" y="280">C</text>
+      <text x="720" y="280">E → クリックまたは Enter</text>
+    </g>
+  </g>
+  <g transform="translate(25 69)">
+    <use xlink:href="#dimmed"/>
+    <use xlink:href="#desktop" clip-path="url(#window)"/>
+    <rect x="17" y="16" width="204" height="111" rx="6" stroke="#fff" stroke-width="2" fill="none"/>
+    <use xlink:href="#pointer" x="91" y="79"/>
+  </g>
+  <g transform="translate(313 69)">
+    <use xlink:href="#dimmed"/>
+    <use xlink:href="#desktop" clip-path="url(#area)"/>
+    <use xlink:href="#selection"/>
+    <path d="M60 42L189 114" stroke="#fff" stroke-width="2" stroke-dasharray="5 4"/>
+    <circle cx="60" cy="42" r="4" fill="#fff" stroke="#203048" stroke-width="2"/>
+    <path d="M178 114H200M189 103V125" stroke="#fff" stroke-width="5"/>
+    <path d="M178 114H200M189 103V125" stroke="#142136" stroke-width="2"/>
+  </g>
+  <g transform="translate(601 69)">
+    <use xlink:href="#desktop"/>
+    <rect width="238" height="138" rx="5" stroke="#fff" stroke-width="2" fill="none"/>
+    <use xlink:href="#pointer" x="212" y="88"/>
+  </g>
+  <g transform="translate(25 293)">
+    <use xlink:href="#dimmed"/>
+    <use xlink:href="#desktop" clip-path="url(#area)"/>
+    <use xlink:href="#selection" stroke-dasharray="6 4"/>
+  </g>
+  <g transform="translate(313 293)">
+    <use xlink:href="#dimmed"/>
+    <use xlink:href="#desktop" clip-path="url(#page)"/>
+    <rect x="18" y="35" width="202" height="91" stroke="#fff" stroke-width="2" fill="none"/>
+  </g>
+  <g transform="translate(601 293)">
+    <use xlink:href="#dimmed"/>
+    <use xlink:href="#desktop" clip-path="url(#button)"/>
+    <rect x="178" y="18" width="38" height="16" rx="4" stroke="#fff" stroke-width="2" fill="none"/>
+    <use xlink:href="#pointer" x="200" y="28"/>
+  </g>
+</svg>

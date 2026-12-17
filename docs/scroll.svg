@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="864" height="292" viewBox="0 0 864 292" role="img" aria-labelledby="title desc" font-family="Hiragino Sans, Noto Sans CJK JP, sans-serif">
+  <title id="title">スクロール撮影で画像をつなぐ仕組み</title>
+  <desc id="desc">最初に春と夏、スクロール後に夏と秋が見えます。夏の部分が重なるので、春、夏、秋の順で1枚にまとまります。</desc>
+  <defs>
+    <g id="row">
+      <rect width="212" height="66" fill="#fff"/>
+      <path d="M82 37H193M82 47H162" stroke="#c1cbd7" stroke-width="4"/>
+    </g>
+    <g id="spring">
+      <use xlink:href="#row"/>
+      <rect x="9" y="7" width="60" height="52" rx="3" fill="#f9e5e6"/>
+      <g fill="#ce687b">
+        <path id="petal" d="M39 33Q24 19 36 13L39 17 42 13Q54 19 39 33"/>
+        <use xlink:href="#petal" transform="rotate(72 39 33)"/>
+        <use xlink:href="#petal" transform="rotate(144 39 33)"/>
+        <use xlink:href="#petal" transform="rotate(216 39 33)"/>
+        <use xlink:href="#petal" transform="rotate(288 39 33)"/>
+        <circle cx="39" cy="33" r="5" fill="#fff"/>
+      </g>
+      <text x="82" y="26">春の桜</text>
+    </g>
+    <g id="summer">
+      <use xlink:href="#row"/>
+      <rect width="212" height="66" fill="#e2edfc"/>
+      <rect x="9" y="7" width="60" height="52" rx="3" fill="#314e7d"/>
+      <path d="M39 14V23M39 39V48M22 31H31M47 31H56M27 19L33 25M45 37L51 43M27 43L33 37M45 25L51 19" stroke="#ffd482" stroke-width="3" stroke-linecap="round"/>
+      <circle cx="39" cy="31" r="3" fill="#fff"/>
+      <text x="82" y="26">夏の花火</text>
+      <path d="M82 37H193M82 47H162" stroke="#91accd" stroke-width="4"/>
+    </g>
+    <g id="autumn">
+      <use xlink:href="#row"/>
+      <rect x="9" y="7" width="60" height="52" rx="3" fill="#faedd7"/>
+      <path d="M39 42L18 32 29 31 23 19 35 26 39 12 43 26 55 19 49 31 60 32Z" fill="#ce5429"/>
+      <path d="M39 39V52" stroke="#ce5429" stroke-width="3"/>
+      <text x="82" y="26">秋の紅葉</text>
+    </g>
+  </defs>
+  <rect width="864" height="292" rx="12" fill="#f0f3f7"/>
+  <g fill="#1d3047" font-weight="600" font-size="20" text-anchor="middle">
+    <text x="141" y="36">撮影開始</text>
+    <text x="432" y="36">下へスクロール</text>
+    <text x="723" y="36">保存した画像</text>
+  </g>
+  <g fill="#1b334f" font-size="17">
+    <use xlink:href="#spring" x="35" y="61"/>
+    <use xlink:href="#summer" x="35" y="127"/>
+    <use xlink:href="#summer" x="326" y="127"/>
+    <use xlink:href="#autumn" x="326" y="193"/>
+    <use xlink:href="#spring" x="617" y="61"/>
+    <use xlink:href="#summer" x="617" y="127"/>
+    <use xlink:href="#autumn" x="617" y="193"/>
+  </g>
+  <g fill="none" stroke="#70849e" stroke-width="2">
+    <rect x="34" y="60" width="214" height="134" rx="3"/>
+    <rect x="325" y="126" width="214" height="134" rx="3"/>
+    <rect x="616" y="60" width="214" height="200" rx="3"/>
+    <path d="M261 160H310M300 150L310 160 300 170M552 160H601M591 150L601 160 591 170" stroke-width="3"/>
+  </g>
+  <g stroke="#4270a8" stroke-width="2" stroke-dasharray="6 4">
+    <path d="M34 127H616M248 193H616"/>
+  </g>
+  <g font-size="17" fill="#315d94" text-anchor="middle">
+    <text x="432" y="100">前と重なる部分</text>
+    <path d="M432 106V126" stroke="#315d94" stroke-width="2"/>
+  </g>
+</svg>

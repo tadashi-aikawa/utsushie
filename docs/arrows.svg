@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="864" height="190" viewBox="0 0 864 190" role="img" aria-labelledby="title desc" font-family="Hiragino Sans, Noto Sans CJK JP, sans-serif">
+  <title id="title">矢印の曲げ方</title>
+  <desc id="desc">直線では重なる「戻る」ボタンを避けて「保存」ボタンを指す例です。線の中央の丸を動かすと経路を変えられます。</desc>
+  <defs>
+    <g id="buttons" font-size="17" text-anchor="middle">
+      <rect x="61" y="109" width="75" height="40" rx="7" fill="#fff" stroke="#b6c3d2"/>
+      <text x="98.5" y="135" fill="#22334b">戻る</text>
+      <rect x="169" y="109" width="88" height="40" rx="7" fill="#325f99"/>
+      <text x="213" y="135" fill="#fff">保存</text>
+    </g>
+    <circle id="handle" r="6" fill="white" stroke="#ae392b" stroke-width="2.5"/>
+  </defs>
+  <rect width="864" height="190" rx="12" fill="#eef2f7"/>
+  <path d="M288 22V168M576 22V168" stroke="#c6d0dd"/>
+  <g fill="#203451" font-weight="600" font-size="19" text-anchor="middle">
+    <text x="144" y="36">矢印を描く</text>
+    <text x="432" y="36">中央の丸をドラッグ</text>
+    <text x="720" y="36">G でカギ線に切り替え</text>
+  </g>
+  <use xlink:href="#buttons"/>
+  <use xlink:href="#buttons" x="288"/>
+  <use xlink:href="#buttons" x="576"/>
+  <g stroke="#c83e2d" stroke-width="4" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M33 129H157M145 121L157 129 145 137"/>
+    <path d="M321 129Q383 5 445 129M432 121L445 129 446 114"/>
+    <path d="M609 129V67H733V129M725 117L733 129 741 117"/>
+  </g>
+  <g fill="none" stroke="#50677f" stroke-width="2">
+    <path d="M383 130V82" stroke-dasharray="4 4"/>
+    <path d="M377 89L383 82 389 89"/>
+  </g>
+  <use xlink:href="#handle" x="95" y="129"/>
+  <use xlink:href="#handle" x="383" y="67"/>
+  <use xlink:href="#handle" x="671" y="67"/>
+</svg>
